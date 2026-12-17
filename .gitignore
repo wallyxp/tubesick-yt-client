@@ -1,0 +1,29 @@
+# Gradle / Android
+.gradle/
+**/build/
+**/build.nosync/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+.kotlin/
+*.log
+Thumbs.db
+.vscode/
+
+# Keystores / Signing
+*.jks
+*.keystore
+
+# Release Notes
+release notes.txt

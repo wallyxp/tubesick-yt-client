@@ -1,0 +1,3 @@
+-keep class com.wally.musesicktube.model.** { *; }
+-keep class coil.** { *; }
+-dontwarn coil.**
