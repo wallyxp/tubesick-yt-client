@@ -1,6 +1,9 @@
 package com.wally.musesicktube.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.wally.musesicktube.model.CreatorPreset
 import com.wally.musesicktube.model.GreetingHelper
@@ -63,6 +71,8 @@ import com.wally.musesicktube.model.MetroFontSizes
 import com.wally.musesicktube.model.MetroThemeVariant
 import com.wally.musesicktube.model.PanoramaHeaderMode
 import com.wally.musesicktube.model.YtAccountInfo
+import com.wally.musesicktube.repository.AppReleaseInfo
+import com.wally.musesicktube.repository.AppUpdateState
 import com.wally.musesicktube.ui.components.LocalHapticsEnabled
 import com.wally.musesicktube.ui.components.MetroCirclingDots
 import com.wally.musesicktube.ui.components.MetroColors
@@ -78,22 +88,7 @@ import kotlin.math.roundToInt
 
 @Composable
 fun MetroBackButton(onClick: () -> Unit) {
-    val view = LocalView.current
-    val hapticsEnabled = LocalHapticsEnabled.current
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(Color.Black)
-            .border(1.6.dp, Color.White, CircleShape)
-            .clickable {
-                MetroHaptics.tick(view, hapticsEnabled)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(20.dp))
-    }
+    com.wally.musesicktube.ui.components.MetroBackCircleButton(onClick = onClick)
 }
 
 @Composable
@@ -133,10 +128,38 @@ fun TubeSettingsScreen(
     onOpenEditGenres: () -> Unit = {},
     onOpenThemeSettings: () -> Unit,
     onOpenFontSettings: () -> Unit,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    canInstallPackages: Boolean = true,
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadUpdate: (AppReleaseInfo) -> Unit = {},
+    onInstallUpdate: (File) -> Unit = {},
+    onRefreshInstallPermission: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val bg = if (MaterialTheme.colorScheme.background == Color.Transparent) Color.Transparent else Color.Black
+    val context = LocalContext.current
+    val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        onRefreshInstallPermission()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshInstallPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -425,8 +448,217 @@ fun TubeSettingsScreen(
                     )
                 }
             }
+
+            // App Updates Card
             item {
-                val context = LocalContext.current
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.82f), RectangleShape)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.24f), RectangleShape)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("APP UPDATES", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accent)
+                    when (updateState) {
+                        is AppUpdateState.Idle -> {
+                            Text(
+                                text = "check github releases for newer versions of tubesick",
+                                fontSize = 12.5.sp,
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(accent, RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        onCheckForUpdates()
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("check for updates", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        is AppUpdateState.Checking -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                MetroCirclingDots(ringSize = 20.dp, dotRadius = 2.dp)
+                                Text("checking for updates...", fontSize = 13.5.sp, color = Color.White)
+                            }
+                        }
+
+                        is AppUpdateState.UpToDate -> {
+                            Text(
+                                text = "you're on the latest version (${updateState.currentVersion})",
+                                fontSize = 13.sp,
+                                color = accent
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, Color.White.copy(alpha = 0.4f), RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        onCheckForUpdates()
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("check for updates", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        is AppUpdateState.UpdateAvailable -> {
+                            val release = updateState.release
+                            val sizeLabel = remember(release.apkSizeBytes) {
+                                if (release.apkSizeBytes > 0L) {
+                                    String.format(Locale.US, " · %.1f mb", release.apkSizeBytes / (1024f * 1024f))
+                                } else {
+                                    ""
+                                }
+                            }
+                            Text(
+                                text = "${release.releaseTitle.lowercase()} (v${release.versionName}$sizeLabel)",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            if (release.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = release.releaseNotes,
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(accent, RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        onDownloadUpdate(release)
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("download & update", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        is AppUpdateState.Downloading -> {
+                            val total = updateState.totalBytes
+                            val downloaded = updateState.bytesDownloaded
+                            val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            val pct = (fraction * 100).roundToInt()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "downloading v${updateState.release.versionName}...",
+                                    fontSize = 13.5.sp,
+                                    color = Color.White
+                                )
+                                if (total > 0L) {
+                                    Text("$pct%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = accent)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .background(Color.White.copy(alpha = 0.16f), RectangleShape)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction)
+                                        .fillMaxHeight()
+                                        .background(accent, RectangleShape)
+                                )
+                            }
+                        }
+
+                        is AppUpdateState.ReadyToInstall -> {
+                            if (!canInstallPackages) {
+                                Text(
+                                    text = "allow installing apps permission in settings to install v${updateState.release.versionName}",
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.78f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(accent, RectangleShape)
+                                        .clickable {
+                                            MetroHaptics.click(view, hapticsEnabled)
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                val intent = Intent(
+                                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                    Uri.parse("package:${context.packageName}")
+                                                )
+                                                installPermissionLauncher.launch(intent)
+                                            } else {
+                                                onRefreshInstallPermission()
+                                            }
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("allow app installs", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Text(
+                                    text = "update v${updateState.release.versionName} downloaded and ready to install",
+                                    fontSize = 13.sp,
+                                    color = accent
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(accent, RectangleShape)
+                                        .clickable {
+                                            MetroHaptics.click(view, hapticsEnabled)
+                                            onInstallUpdate(updateState.apkFile)
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("install update", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        is AppUpdateState.Error -> {
+                            Text(
+                                text = updateState.message,
+                                fontSize = 12.5.sp,
+                                color = Color(0xFFFF7A7A)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, Color.White.copy(alpha = 0.4f), RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        onCheckForUpdates()
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("try again", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+            item {
                 val versionName = remember(context) {
                     runCatching {
                         context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -462,6 +694,7 @@ fun SettingsThemeScreen(
     customAccentColor: Color,
     customWallpaperPath: String?,
     wallpaperOpacity: Float,
+    secretThemesUnlocked: Boolean = false,
     onSelectVariant: (MetroThemeVariant) -> Unit,
     onAccentColorSelected: (Color) -> Unit,
     onWallpaperPicked: (Uri) -> Unit,
@@ -472,6 +705,12 @@ fun SettingsThemeScreen(
     val bg = if (MaterialTheme.colorScheme.background == Color.Transparent) Color.Transparent else Color.Black
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) onWallpaperPicked(uri)
+    }
+    val availableVariants = remember(secretThemesUnlocked) {
+        if (secretThemesUnlocked) MetroThemeVariant.entries
+        else MetroThemeVariant.entries.filter {
+            it != MetroThemeVariant.AQUA && it != MetroThemeVariant.KENJI
+        }
     }
 
     Column(
@@ -491,7 +730,7 @@ fun SettingsThemeScreen(
                 Text("STYLE & BACKGROUND", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accent)
                 Spacer(modifier = Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MetroThemeVariant.entries, key = { it.id }) { variant ->
+                    items(availableVariants, key = { it.id }) { variant ->
                         val active = selectedVariant == variant
                         Text(
                             text = variant.displayName.lowercase(),

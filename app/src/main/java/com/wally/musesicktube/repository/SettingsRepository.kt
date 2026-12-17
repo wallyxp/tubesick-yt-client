@@ -59,6 +59,7 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_YT_USER_HANDLE = "yt_user_handle"
         private const val KEY_YT_USER_AVATAR = "yt_user_avatar"
         private const val KEY_YT_LAST_SYNC = "yt_last_sync_ms"
+        private const val KEY_SECRET_THEMES_UNLOCKED = "secret_themes_unlocked"
 
         const val DEFAULT_COBALT_COLOR = 0xFF1BA1E2.toInt()
     }
@@ -114,8 +115,19 @@ class SettingsRepository(private val context: Context) {
             .apply()
     }
 
-    fun getThemeVariant(): MetroThemeVariant =
-        MetroThemeVariant.fromId(prefs.getString(KEY_VARIANT, MetroThemeVariant.CUSTOM_COLOR.id))
+    fun isSecretThemesUnlocked(): Boolean = prefs.getBoolean(KEY_SECRET_THEMES_UNLOCKED, false)
+
+    fun setSecretThemesUnlocked(unlocked: Boolean) {
+        prefs.edit().putBoolean(KEY_SECRET_THEMES_UNLOCKED, unlocked).apply()
+    }
+
+    fun getThemeVariant(): MetroThemeVariant {
+        val variant = MetroThemeVariant.fromId(prefs.getString(KEY_VARIANT, MetroThemeVariant.CUSTOM_COLOR.id))
+        if (!isSecretThemesUnlocked() && (variant == MetroThemeVariant.AQUA || variant == MetroThemeVariant.KENJI)) {
+            return MetroThemeVariant.WIN81_PURPLE
+        }
+        return variant
+    }
 
     fun setThemeVariant(variant: MetroThemeVariant) {
         prefs.edit().putString(KEY_VARIANT, variant.id).apply()

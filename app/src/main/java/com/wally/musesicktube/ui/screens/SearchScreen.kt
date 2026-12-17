@@ -222,15 +222,15 @@ fun MetroSearchScreen(
             }
         }
 
-        // Horizontally scrollable live search suggestions below all / videos / channels
-        if (suggestions.isNotEmpty() && draft.isNotBlank()) {
+        // Horizontally scrollable recent searches below all / videos / channels
+        if (recentSearches.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(suggestions, key = { it }) { sug ->
+                items(recentSearches, key = { it }) { rec ->
                     Text(
-                        text = sug.lowercase(),
+                        text = rec.lowercase(),
                         fontSize = 12.5.sp,
                         color = Color.White.copy(alpha = 0.9f),
                         modifier = Modifier
@@ -238,9 +238,9 @@ fun MetroSearchScreen(
                             .border(0.8.dp, Color.White.copy(alpha = 0.28f), RectangleShape)
                             .clickable {
                                 MetroHaptics.click(view, hapticsEnabled)
-                                draft = sug
+                                draft = rec
                                 focusManager.clearFocus()
-                                onQuerySubmit(sug)
+                                onQuerySubmit(rec)
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -273,26 +273,39 @@ fun MetroSearchScreen(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    item {
-                        Text("recent searches", fontSize = 18.sp, fontWeight = FontWeight.Light, color = Color.White)
-                    }
-                    items(recentSearches) { rec ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFF0E0E0E), RectangleShape)
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RectangleShape)
-                                .clickable {
-                                    draft = rec
-                                    focusManager.clearFocus()
-                                    onQuerySubmit(rec)
-                                }
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(rec.lowercase(), color = Color.White, fontSize = 15.sp)
+                    if (suggestions.isNotEmpty() && draft.isNotBlank()) {
+                        item {
+                            Text("search suggestions", fontSize = 18.sp, fontWeight = FontWeight.Light, color = Color.White)
+                        }
+                        items(suggestions, key = { it }) { sug ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0E0E0E), RectangleShape)
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.16f), RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        draft = sug
+                                        focusManager.clearFocus()
+                                        onQuerySubmit(sug)
+                                    }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(sug.lowercase(), color = Color.White, fontSize = 15.sp)
+                            }
+                        }
+                    } else if (draft.isBlank()) {
+                        item {
+                            Text(
+                                text = "type to see search suggestions",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Light,
+                                color = Color.White.copy(alpha = 0.56f),
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
                         }
                     }
                 }

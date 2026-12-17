@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -54,6 +55,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -245,31 +248,69 @@ fun MetroPanoramaHeader(
 }
 
 @Composable
-fun MetroBackCircleButton(
+fun MetroCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
+    borderWidth: Dp = 1.6.dp,
+    borderColor: Color = Color.White,
+    unpressedBackground: Color = Color.Black,
+    pressedIconTint: Color = if (unpressedBackground.alpha >= 0.99f) unpressedBackground else Color.Black,
+    useClickHaptic: Boolean = false
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val circleFill by animateColorAsState(
+        targetValue = if (isPressed) Color.White else unpressedBackground,
+        animationSpec = tween(durationMillis = 60),
+        label = "circle_btn_fill"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isPressed) pressedIconTint else Color.White,
+        animationSpec = tween(durationMillis = 60),
+        label = "circle_btn_tint"
+    )
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(size)
             .clip(CircleShape)
-            .background(Color.Black)
-            .border(1.6.dp, Color.White, CircleShape)
-            .clickable {
-                MetroHaptics.tick(view, hapticsEnabled)
+            .background(circleFill, CircleShape)
+            .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, CircleShape) else Modifier)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                if (useClickHaptic) MetroHaptics.click(view, hapticsEnabled)
+                else MetroHaptics.tick(view, hapticsEnabled)
                 onClick()
             },
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
-            tint = Color.White,
-            modifier = Modifier.size(20.dp)
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(iconSize)
         )
     }
+}
+
+@Composable
+fun MetroBackCircleButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    MetroCircleIconButton(
+        icon = Icons.AutoMirrored.Filled.ArrowBack,
+        contentDescription = "Back",
+        onClick = onClick,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -997,20 +1038,42 @@ fun MetroMiniVideoBar(
 fun MetroBottomAppBar(
     onSearchClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSettingsHold9Seconds: (() -> Unit)? = null
 ) {
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .background(MetroColors.AppBar)
-            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RectangleShape)
-            .navigationBarsPadding()
-            .padding(horizontal = 36.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        MetroAppBarAction(Icons.Outlined.Search, "search", onSearchClick)
-        MetroAppBarAction(Icons.Outlined.Settings, "settings", onSettingsClick)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(Color.White.copy(alpha = 0.14f))
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MetroAppBarAction(
+                icon = Icons.Outlined.Search,
+                label = "search",
+                onClick = onSearchClick,
+                modifier = Modifier.weight(1f)
+            )
+            MetroAppBarAction(
+                icon = Icons.Outlined.Settings,
+                label = "settings",
+                onClick = onSettingsClick,
+                onHold9Seconds = onSettingsHold9Seconds,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -1018,40 +1081,80 @@ fun MetroBottomAppBar(
 private fun MetroAppBarAction(
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onHold9Seconds: (() -> Unit)? = null
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .width(84.dp)
-            .clickable {
-                MetroHaptics.click(view, hapticsEnabled)
-                onClick()
-            }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val latestOnHold by rememberUpdatedState(onHold9Seconds)
+    var heldTriggered by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPressed) {
+        if (isPressed && latestOnHold != null) {
+            delay(9000L)
+            heldTriggered = true
+            MetroHaptics.heavy(view, hapticsEnabled)
+            latestOnHold?.invoke()
+        }
+    }
+
+    val circleFill by animateColorAsState(
+        targetValue = if (isPressed) Color.White else Color.Transparent,
+        animationSpec = tween(durationMillis = 60),
+        label = "appbar_circle_fill"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isPressed) MetroColors.AppBar else Color.White,
+        animationSpec = tween(durationMillis = 60),
+        label = "appbar_icon_tint"
+    )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
     ) {
-        Box(
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .border(1.4.dp, Color.White.copy(alpha = 0.85f), CircleShape),
-            contentAlignment = Alignment.Center
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null
+                ) {
+                    if (heldTriggered) {
+                        heldTriggered = false
+                    } else {
+                        MetroHaptics.click(view, hapticsEnabled)
+                        onClick()
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(circleFill, CircleShape)
+                    .border(1.4.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Normal,
+                color = Color.White.copy(alpha = 0.82f)
             )
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Normal,
-            color = Color.White.copy(alpha = 0.82f)
-        )
     }
 }
 
@@ -1234,74 +1337,53 @@ fun MetroFloatingPipPlayer(
                             modifier = Modifier.align(Alignment.Center)
                         )
                     } else if (showControls) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .border(1.3.dp, Color.White, CircleShape)
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    pipInteractionNonce++
-                                    onTogglePlayPause()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        MetroCircleIconButton(
+                            icon = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playerState.isPlaying) "Pause" else "Play",
+                            onClick = {
+                                pipInteractionNonce++
+                                onTogglePlayPause()
+                            },
+                            size = 40.dp,
+                            iconSize = 22.dp,
+                            borderWidth = 1.3.dp,
+                            unpressedBackground = Color.Black.copy(alpha = 0.65f),
+                            useClickHaptic = true,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
                     }
 
                     if (showControls) {
                         // Top-left subtle dismiss button
-                        Box(
+                        MetroCircleIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Close",
+                            onClick = onClose,
+                            size = 24.dp,
+                            iconSize = 14.dp,
+                            borderWidth = 0.dp,
+                            unpressedBackground = Color.Black.copy(alpha = 0.6f),
+                            useClickHaptic = true,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(6.dp)
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.6f))
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    onClose()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
+                        )
 
                         // Top-right Fullscreen / Main Player button -> smooth transition to Watch page
-                        Box(
+                        MetroCircleIconButton(
+                            icon = Icons.Default.Fullscreen,
+                            contentDescription = "Open Main Player",
+                            onClick = onOpenPlayer,
+                            size = 28.dp,
+                            iconSize = 18.dp,
+                            borderWidth = 1.dp,
+                            borderColor = Color.White.copy(alpha = 0.85f),
+                            unpressedBackground = Color.Black.copy(alpha = 0.65f),
+                            useClickHaptic = true,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(6.dp)
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    onOpenPlayer()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Open Main Player",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        )
                     }
                 }
             }

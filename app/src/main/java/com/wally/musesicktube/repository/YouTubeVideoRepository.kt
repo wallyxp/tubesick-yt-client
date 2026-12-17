@@ -204,7 +204,13 @@ class YouTubeVideoRepository {
     suspend fun searchChannels(query: String): List<CreatorPreset> {
         return searchContent(query, SearchCategory.CHANNELS)
             .channels
-            .map { CreatorPreset(name = it.name, genre = it.subscriberText.ifBlank { "youtube creator" }) }
+            .map {
+                CreatorPreset(
+                    name = it.name,
+                    genre = it.subscriberText.ifBlank { "youtube creator" },
+                    thumbnailUrl = it.thumbnailUrl
+                )
+            }
             .take(12)
     }
 

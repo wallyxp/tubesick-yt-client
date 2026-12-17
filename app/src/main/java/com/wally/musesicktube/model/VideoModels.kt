@@ -87,7 +87,8 @@ data class VideoPlaylist(
 @Immutable
 data class CreatorPreset(
     val name: String,
-    val genre: String
+    val genre: String,
+    val thumbnailUrl: String = ""
 )
 
 @Immutable

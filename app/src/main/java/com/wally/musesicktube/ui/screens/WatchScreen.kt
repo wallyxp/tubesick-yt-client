@@ -609,20 +609,15 @@ fun MetroWatchScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(backBtnSize)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.65f))
-                            .border(1.4.dp, Color.White, CircleShape)
-                            .clickable {
-                                MetroHaptics.tick(view, hapticsEnabled)
-                                if (isFullscreen) isFullscreen = false else onBack()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(backIconSize))
-                    }
+                    com.wally.musesicktube.ui.components.MetroCircleIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = { if (isFullscreen) isFullscreen = false else onBack() },
+                        size = backBtnSize,
+                        iconSize = backIconSize,
+                        borderWidth = 1.4.dp,
+                        unpressedBackground = Color.Black.copy(alpha = 0.65f)
+                    )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(topSpacing), verticalAlignment = Alignment.CenterVertically) {
                         val hasCaptions = !details?.captionTracks.isNullOrEmpty()
@@ -711,53 +706,45 @@ fun MetroWatchScreen(
                         horizontalArrangement = Arrangement.spacedBy(transportSpacing),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(seekBtnSize)
-                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                                .border(1.2.dp, Color.White, CircleShape)
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    hudInteractionNonce++
-                                    playerManager.seekBy(-10_000L)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.FastRewind, "-10s", tint = Color.White, modifier = Modifier.size(seekIconSize))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(playBtnSize)
-                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                .border(1.6.dp, Color.White, CircleShape)
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    hudInteractionNonce++
-                                    playerManager.togglePlayPause()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play Pause",
-                                tint = Color.White,
-                                modifier = Modifier.size(playIconSize)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(seekBtnSize)
-                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                                .border(1.2.dp, Color.White, CircleShape)
-                                .clickable {
-                                    MetroHaptics.click(view, hapticsEnabled)
-                                    hudInteractionNonce++
-                                    playerManager.seekBy(10_000L)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.FastForward, "+10s", tint = Color.White, modifier = Modifier.size(seekIconSize))
-                        }
+                        com.wally.musesicktube.ui.components.MetroCircleIconButton(
+                            icon = Icons.Default.FastRewind,
+                            contentDescription = "-10s",
+                            onClick = {
+                                hudInteractionNonce++
+                                playerManager.seekBy(-10_000L)
+                            },
+                            size = seekBtnSize,
+                            iconSize = seekIconSize,
+                            borderWidth = 1.2.dp,
+                            unpressedBackground = Color.Black.copy(alpha = 0.55f),
+                            useClickHaptic = true
+                        )
+                        com.wally.musesicktube.ui.components.MetroCircleIconButton(
+                            icon = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play Pause",
+                            onClick = {
+                                hudInteractionNonce++
+                                playerManager.togglePlayPause()
+                            },
+                            size = playBtnSize,
+                            iconSize = playIconSize,
+                            borderWidth = 1.6.dp,
+                            unpressedBackground = Color.Black.copy(alpha = 0.65f),
+                            useClickHaptic = true
+                        )
+                        com.wally.musesicktube.ui.components.MetroCircleIconButton(
+                            icon = Icons.Default.FastForward,
+                            contentDescription = "+10s",
+                            onClick = {
+                                hudInteractionNonce++
+                                playerManager.seekBy(10_000L)
+                            },
+                            size = seekBtnSize,
+                            iconSize = seekIconSize,
+                            borderWidth = 1.2.dp,
+                            unpressedBackground = Color.Black.copy(alpha = 0.55f),
+                            useClickHaptic = true
+                        )
                     }
                 }
 

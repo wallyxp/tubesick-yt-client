@@ -1,9 +1,12 @@
 package com.wally.musesicktube.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.webkit.CookieManager
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wally.musesicktube.model.ChannelPageData
@@ -21,9 +24,13 @@ import com.wally.musesicktube.model.VideoStreamDetails
 import com.wally.musesicktube.model.YtAccountInfo
 import com.wally.musesicktube.player.TubePlayerManager
 import com.wally.musesicktube.player.TubePlayerState
+import com.wally.musesicktube.repository.AppReleaseInfo
+import com.wally.musesicktube.repository.AppUpdateRepository
+import com.wally.musesicktube.repository.AppUpdateState
 import com.wally.musesicktube.repository.HomeFeeds
 import com.wally.musesicktube.repository.SettingsRepository
 import com.wally.musesicktube.repository.YouTubeVideoRepository
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -46,6 +53,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepo = SettingsRepository(application)
     private val ytRepo = YouTubeVideoRepository()
+    private val updateRepo = AppUpdateRepository()
     val playerManager = TubePlayerManager(application, viewModelScope)
 
     val playerState: StateFlow<TubePlayerState> = playerManager.state
@@ -206,6 +214,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _hapticsEnabled = MutableStateFlow(settingsRepo.isHapticsEnabled())
     val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
+
+    private val _secretThemesUnlocked = MutableStateFlow(settingsRepo.isSecretThemesUnlocked())
+    val secretThemesUnlocked: StateFlow<Boolean> = _secretThemesUnlocked.asStateFlow()
 
     private val _loadingHomeSections = MutableStateFlow<Set<String>>(emptySet())
     val loadingHomeSections: StateFlow<Set<String>> = _loadingHomeSections.asStateFlow()
@@ -1046,9 +1057,130 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         _backgroundAudioEnabled.value = enabled
     }
 
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _canInstallPackages = MutableStateFlow(checkCanRequestPackageInstalls())
+    val canInstallPackages: StateFlow<Boolean> = _canInstallPackages.asStateFlow()
+
+    private var updateJob: Job? = null
+
     fun setHapticsEnabled(enabled: Boolean) {
         settingsRepo.setHapticsEnabled(enabled)
         _hapticsEnabled.value = enabled
+    }
+
+    fun unlockSecretThemes() {
+        if (!_secretThemesUnlocked.value) {
+            settingsRepo.setSecretThemesUnlocked(true)
+            _secretThemesUnlocked.value = true
+        }
+    }
+
+    fun lockSecretThemes() {
+        if (_secretThemesUnlocked.value) {
+            settingsRepo.setSecretThemesUnlocked(false)
+            _secretThemesUnlocked.value = false
+        }
+        val current = _themeVariant.value
+        if (current == MetroThemeVariant.AQUA || current == MetroThemeVariant.KENJI) {
+            setThemeVariant(MetroThemeVariant.WIN81_PURPLE)
+        }
+    }
+
+    private fun checkCanRequestPackageInstalls(): Boolean {
+        val app = getApplication<Application>()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            app.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun refreshInstallPermission() {
+        _canInstallPackages.value = checkCanRequestPackageInstalls()
+    }
+
+    fun checkForUpdates() {
+        if (_updateState.value is AppUpdateState.Checking || _updateState.value is AppUpdateState.Downloading) {
+            return
+        }
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val currentVersion = runCatching {
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.002"
+            }.getOrDefault("1.002")
+
+            _updateState.value = AppUpdateState.Checking
+            val result = updateRepo.checkForUpdates(currentVersion)
+            result.fold(
+                onSuccess = { release ->
+                    _updateState.value = if (release != null) {
+                        AppUpdateState.UpdateAvailable(release)
+                    } else {
+                        AppUpdateState.UpToDate(currentVersion)
+                    }
+                },
+                onFailure = { err ->
+                    _updateState.value = AppUpdateState.Error(
+                        err.message ?: "Failed to check for updates"
+                    )
+                }
+            )
+        }
+    }
+
+    fun downloadUpdate(release: AppReleaseInfo) {
+        if (_updateState.value is AppUpdateState.Downloading) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val updatesDir = File(app.cacheDir, "updates")
+            _updateState.value = AppUpdateState.Downloading(release, 0L, release.apkSizeBytes)
+
+            val result = updateRepo.downloadApk(release, updatesDir) { downloaded, total ->
+                _updateState.value = AppUpdateState.Downloading(release, downloaded, total)
+            }
+
+            result.fold(
+                onSuccess = { apkFile ->
+                    refreshInstallPermission()
+                    _updateState.value = AppUpdateState.ReadyToInstall(release, apkFile)
+                    if (_canInstallPackages.value) {
+                        installReadyUpdate(apkFile)
+                    }
+                },
+                onFailure = { err ->
+                    _updateState.value = AppUpdateState.Error(
+                        err.message ?: "Failed to download update"
+                    )
+                }
+            )
+        }
+    }
+
+    fun installReadyUpdate(apkFile: File) {
+        val app = getApplication<Application>()
+        refreshInstallPermission()
+        if (!_canInstallPackages.value) return
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                app,
+                "${app.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }.onFailure { err ->
+            _updateState.value = AppUpdateState.Error(
+                err.message ?: "Unable to launch package installer"
+            )
+        }
     }
 
     override fun onCleared() {

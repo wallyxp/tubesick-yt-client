@@ -25,8 +25,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -40,7 +42,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +67,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.wally.musesicktube.model.GreetingHelper
@@ -208,6 +216,20 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
     val backgroundAudioEnabled by viewModel.backgroundAudioEnabled.collectAsState()
     val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsState()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
+    val secretThemesUnlocked by viewModel.secretThemesUnlocked.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val canInstallPackages by viewModel.canInstallPackages.collectAsState()
+
+    var settingsTapCount by remember { mutableIntStateOf(0) }
+    var lastSettingsTapMs by remember { mutableStateOf(0L) }
+    var showHeheBar by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showHeheBar) {
+        if (showHeheBar) {
+            delay(3000L)
+            showHeheBar = false
+        }
+    }
 
     val appCtx = LocalContext.current
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -512,6 +534,12 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                                 onOpenEditGenres = { showEditGenres = true },
                                 onOpenThemeSettings = { viewModel.navigateTo(TubeScreen.SETTINGS_THEME) },
                                 onOpenFontSettings = { viewModel.navigateTo(TubeScreen.SETTINGS_FONTS) },
+                                updateState = updateState,
+                                canInstallPackages = canInstallPackages,
+                                onCheckForUpdates = { viewModel.checkForUpdates() },
+                                onDownloadUpdate = { viewModel.downloadUpdate(it) },
+                                onInstallUpdate = { viewModel.installReadyUpdate(it) },
+                                onRefreshInstallPermission = { viewModel.refreshInstallPermission() },
                                 onBack = { viewModel.navigateBack() }
                             )
                             TubeScreen.SETTINGS_THEME -> SettingsThemeScreen(
@@ -519,6 +547,7 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                                 customAccentColor = customAccent,
                                 customWallpaperPath = customWallpaper,
                                 wallpaperOpacity = wallpaperOpacity,
+                                secretThemesUnlocked = secretThemesUnlocked,
                                 onSelectVariant = { viewModel.setThemeVariant(it) },
                                 onAccentColorSelected = { viewModel.setCustomAccentColor(it) },
                                 onWallpaperPicked = { viewModel.setCustomWallpaperUri(it) },
@@ -596,9 +625,66 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                 // Fixed Bottom Metro App Bar placed directly below content weight(1f)
                 val showChrome = onboardingCompleted && screen != TubeScreen.WATCH
                 if (showChrome) {
+                    AnimatedVisibility(
+                        visible = showHeheBar,
+                        enter = slideInVertically(tween(260, easing = MetroExpoEase)) { it } +
+                            expandVertically(tween(260, easing = MetroExpoEase), expandFrom = Alignment.Top),
+                        exit = slideOutVertically(tween(260, easing = MetroExpoEase)) { it } +
+                            shrinkVertically(tween(260, easing = MetroExpoEase), shrinkTowards = Alignment.Top)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF141414))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "hehe",
+                                    fontSize = 14.sp,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
                     MetroBottomAppBar(
                         onSearchClick = { viewModel.navigateTo(TubeScreen.SEARCH) },
-                        onSettingsClick = { viewModel.navigateTo(TubeScreen.SETTINGS) }
+                        onSettingsClick = {
+                            viewModel.navigateTo(TubeScreen.SETTINGS)
+                            if (!secretThemesUnlocked) {
+                                val now = System.currentTimeMillis()
+                                settingsTapCount = if (lastSettingsTapMs > 0L && (now - lastSettingsTapMs) <= 1000L) {
+                                    settingsTapCount + 1
+                                } else {
+                                    1
+                                }
+                                lastSettingsTapMs = now
+                                if (settingsTapCount >= 9) {
+                                    settingsTapCount = 0
+                                    lastSettingsTapMs = 0L
+                                    viewModel.unlockSecretThemes()
+                                    showHeheBar = true
+                                }
+                            } else {
+                                settingsTapCount = 0
+                                lastSettingsTapMs = 0L
+                            }
+                        },
+                        onSettingsHold9Seconds = {
+                            settingsTapCount = 0
+                            lastSettingsTapMs = 0L
+                            viewModel.lockSecretThemes()
+                        }
                     )
                 }
             }
@@ -613,7 +699,19 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                 )
             }
 
-            if (showEditCreators) {
+            AnimatedVisibility(
+                visible = showEditCreators,
+                enter = if (animationsEnabled) {
+                    slideInVertically(tween(260, easing = MetroExpoEase)) { h -> (h * 0.22f).toInt() } +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(260, easing = MetroExpoEase)) +
+                        fadeIn(tween(200, easing = MetroExpoEase))
+                } else EnterTransition.None,
+                exit = if (animationsEnabled) {
+                    slideOutVertically(tween(220, easing = MetroExpoEase)) { h -> (h * 0.22f).toInt() } +
+                        scaleOut(targetScale = 0.94f, animationSpec = tween(220, easing = MetroExpoEase)) +
+                        fadeOut(tween(160, easing = MetroExpoEase))
+                } else ExitTransition.None
+            ) {
                 com.wally.musesicktube.ui.screens.EditFavoriteCreatorsDialog(
                     initialCreators = favoriteCreators,
                     onSearchChannels = { viewModel.searchCreators(it) },
@@ -625,7 +723,19 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                 )
             }
 
-            if (showEditGenres) {
+            AnimatedVisibility(
+                visible = showEditGenres,
+                enter = if (animationsEnabled) {
+                    slideInVertically(tween(260, easing = MetroExpoEase)) { h -> (h * 0.22f).toInt() } +
+                        scaleIn(initialScale = 0.94f, animationSpec = tween(260, easing = MetroExpoEase)) +
+                        fadeIn(tween(200, easing = MetroExpoEase))
+                } else EnterTransition.None,
+                exit = if (animationsEnabled) {
+                    slideOutVertically(tween(220, easing = MetroExpoEase)) { h -> (h * 0.22f).toInt() } +
+                        scaleOut(targetScale = 0.94f, animationSpec = tween(220, easing = MetroExpoEase)) +
+                        fadeOut(tween(160, easing = MetroExpoEase))
+                } else ExitTransition.None
+            ) {
                 com.wally.musesicktube.ui.screens.EditFavoriteGenresDialog(
                     initialGenres = favoriteGenres,
                     onSave = {
