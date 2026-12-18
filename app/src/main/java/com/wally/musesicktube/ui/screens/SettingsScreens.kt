@@ -662,7 +662,7 @@ fun TubeSettingsScreen(
                 val versionName = remember(context) {
                     runCatching {
                         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                    }.getOrNull() ?: "1.002"
+                    }.getOrNull() ?: "1.002.18"
                 }
                 Column(
                     modifier = Modifier

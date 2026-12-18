@@ -4,7 +4,14 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -43,8 +51,10 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.ThumbUp
@@ -76,6 +86,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -92,16 +103,21 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.wally.musesicktube.model.SubscribedChannel
+import com.wally.musesicktube.model.VideoComment
 import com.wally.musesicktube.model.VideoItem
 import com.wally.musesicktube.model.VideoPlaylist
 import com.wally.musesicktube.model.VideoQualityOption
 import com.wally.musesicktube.model.VideoStreamDetails
 import com.wally.musesicktube.player.TubePlayerManager
 import com.wally.musesicktube.player.TubePlayerState
+import com.wally.musesicktube.ui.components.LocalAnimationsEnabled
 import com.wally.musesicktube.ui.components.LocalHapticsEnabled
+import com.wally.musesicktube.ui.components.MetroCircleIconButton
 import com.wally.musesicktube.ui.components.MetroCirclingDots
 import com.wally.musesicktube.ui.components.MetroColors
+import com.wally.musesicktube.ui.components.MetroExpoEase
 import com.wally.musesicktube.ui.components.MetroHaptics
 import com.wally.musesicktube.ui.components.MetroPhoneSlider
 import com.wally.musesicktube.ui.theme.GoogleSansFontFamily
@@ -120,6 +136,12 @@ fun MetroWatchScreen(
     likedVideos: List<VideoItem>,
     playlists: List<VideoPlaylist>,
     subscriptions: List<SubscribedChannel>,
+    comments: List<VideoComment> = emptyList(),
+    commentsCountText: String = "",
+    isLoadingComments: Boolean = false,
+    isLoadingMoreComments: Boolean = false,
+    hasMoreComments: Boolean = false,
+    onLoadMoreComments: () -> Unit = {},
     autoplayNextEnabled: Boolean = false,
     onToggleAutoplayNext: () -> Unit = {},
     onRetry: () -> Unit,
@@ -139,8 +161,13 @@ fun MetroWatchScreen(
     val accent = MaterialTheme.colorScheme.primary
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
+    val animationsEnabled = LocalAnimationsEnabled.current
 
     var isFullscreen by remember { mutableStateOf(false) }
+    var showCommentsSheet by remember(video.id) { mutableStateOf(false) }
+    BackHandler(enabled = showCommentsSheet && !isFullscreen) {
+        showCommentsSheet = false
+    }
     var isZoomed by remember { mutableStateOf(false) }
     var showHud by remember { mutableStateOf(true) }
     var hudInteractionNonce by remember { mutableIntStateOf(0) }
@@ -889,14 +916,17 @@ fun MetroWatchScreen(
             val isSub = subscriptions.any { it.name.equals(video.channelName, ignoreCase = true) }
             val related = details?.relatedVideos.orEmpty()
 
-            LazyColumn(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .background(MaterialTheme.colorScheme.background)
             ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 item {
                     Text(
                         text = video.title.lowercase(),
@@ -1006,6 +1036,101 @@ fun MetroWatchScreen(
                     }
                 }
 
+                // Comments preview box below description
+                item {
+                    val topComment = comments.firstOrNull()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0E0E0E), RectangleShape)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.2f), RectangleShape)
+                            .clickable {
+                                MetroHaptics.click(view, hapticsEnabled)
+                                showCommentsSheet = true
+                            }
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "comments",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                            if (commentsCountText.isNotBlank()) {
+                                Text(
+                                    text = commentsCountText.lowercase(),
+                                    fontSize = 11.5.sp,
+                                    color = Color.White.copy(alpha = 0.56f)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        when {
+                            isLoadingComments && topComment == null -> {
+                                Text(
+                                    text = "loading comments...",
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.6f)
+                                )
+                            }
+                            topComment != null -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.22f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (topComment.authorAvatarUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = topComment.authorAvatarUrl,
+                                                contentDescription = topComment.authorName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = topComment.authorName,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = topComment.text,
+                                            fontSize = 12.5.sp,
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = "no comments yet",
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.56f)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (related.isNotEmpty()) {
                     item {
                         Text(
@@ -1018,6 +1143,134 @@ fun MetroWatchScreen(
                     }
                     items(related, key = { it.id }) { rel ->
                         MetroVideoListRow(video = rel, onClick = { onSelectRelated(rel) })
+                    }
+                }
+            }
+
+                // Slide-up Comments Window (extends from bottom up to the bottom of the video player)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCommentsSheet,
+                    enter = if (animationsEnabled) {
+                        slideInVertically(tween(260, easing = MetroExpoEase)) { it } + fadeIn(tween(180))
+                    } else androidx.compose.animation.EnterTransition.None,
+                    exit = if (animationsEnabled) {
+                        slideOutVertically(tween(220, easing = MetroExpoEase)) { it } + fadeOut(tween(150))
+                    } else androidx.compose.animation.ExitTransition.None
+                ) {
+                    val commentsListState = rememberLazyListState()
+                    LaunchedEffect(commentsListState.canScrollForward, comments.size, hasMoreComments, isLoadingMoreComments) {
+                        if (!commentsListState.canScrollForward && comments.isNotEmpty() && hasMoreComments && !isLoadingMoreComments) {
+                            onLoadMoreComments()
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MetroColors.Black)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.8.dp)
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "comments",
+                                    fontFamily = GoogleSansFontFamily,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Light,
+                                    color = Color.White
+                                )
+                                if (commentsCountText.isNotBlank()) {
+                                    Text(
+                                        text = commentsCountText.lowercase(),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent,
+                                        modifier = Modifier.padding(bottom = 3.dp)
+                                    )
+                                }
+                            }
+                            MetroCircleIconButton(
+                                icon = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Close comments",
+                                onClick = { showCommentsSheet = false },
+                                size = 34.dp,
+                                iconSize = 20.dp,
+                                borderWidth = 1.3.dp,
+                                unpressedBackground = MetroColors.Black
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.6.dp)
+                                .background(Color.White.copy(alpha = 0.14f))
+                        )
+
+                        when {
+                            isLoadingComments && comments.isEmpty() -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    MetroCirclingDots(dotColor = Color.White, ringSize = 36.dp, dotRadius = 2.8.dp)
+                                }
+                            }
+                            comments.isEmpty() -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "no comments found",
+                                        fontSize = 14.sp,
+                                        color = Color.White.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
+                            else -> {
+                                LazyColumn(
+                                    state = commentsListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(comments, key = { it.id }) { comment ->
+                                        CommentRow(comment = comment, accent = accent)
+                                    }
+                                    if (isLoadingMoreComments) {
+                                        item(key = "comments_loading_more") {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                MetroCirclingDots(dotColor = Color.White, ringSize = 24.dp, dotRadius = 2.2.dp)
+                                            }
+                                        }
+                                    } else if (hasMoreComments) {
+                                        item(key = "comments_load_more") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(0.8.dp, Color.White.copy(alpha = 0.3f), RectangleShape)
+                                                    .clickable { onLoadMoreComments() }
+                                                    .padding(vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("load more comments", fontSize = 13.sp, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1213,6 +1466,101 @@ private fun MetroActionButton(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun CommentRow(
+    comment: VideoComment,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF0E0E0E), RectangleShape)
+            .border(0.6.dp, Color.White.copy(alpha = 0.14f), RectangleShape)
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (comment.authorAvatarUrl.isNotBlank()) {
+                AsyncImage(
+                    model = comment.authorAvatarUrl,
+                    contentDescription = comment.authorName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
+            } else {
+                Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = comment.authorName,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (comment.isCreator) accent else Color.White.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (comment.isPinned) {
+                    Text(
+                        text = "pinned",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier
+                            .border(0.6.dp, accent.copy(alpha = 0.7f), RectangleShape)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+                if (comment.publishedTimeText.isNotBlank()) {
+                    Text(
+                        text = comment.publishedTimeText.lowercase(),
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.5f),
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                text = comment.text,
+                fontSize = 13.sp,
+                color = Color.White.copy(alpha = 0.9f),
+                lineHeight = 18.sp
+            )
+            if (comment.likeCountText.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ThumbUp,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = comment.likeCountText,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.6f)
+                    )
+                }
+            }
+        }
     }
 }
 

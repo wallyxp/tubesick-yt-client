@@ -49,11 +49,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +84,7 @@ import com.wally.musesicktube.ui.components.MetroVideoLiveTile
 import com.wally.musesicktube.ui.theme.GoogleSansFontFamily
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun MetroHomeScreen(
@@ -111,6 +118,22 @@ fun MetroHomeScreen(
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
     var parallaxProgress by remember { mutableFloatStateOf(0f) }
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val maxCollapse = headerHeightPx
+                if (maxCollapse <= 0f || available.y == 0f) return Offset.Zero
+                val prev = headerOffsetPx
+                val next = (prev + available.y).coerceIn(-maxCollapse, 0f)
+                val consumed = next - prev
+                headerOffsetPx = next
+                return Offset(0f, consumed)
+            }
+        }
+    }
 
     LaunchedEffect(selectedPageIndex) {
         if (pagerState.currentPage != selectedPageIndex && selectedPageIndex in tabs.indices) {
@@ -134,18 +157,37 @@ fun MetroHomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .nestedScroll(nestedScrollConnection)
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 10.dp)
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val fullH = placeable.height.toFloat()
+                    if (headerHeightPx != fullH) {
+                        headerHeightPx = fullH
+                        if (headerOffsetPx < -fullH) headerOffsetPx = -fullH
+                    }
+                    val visibleH = (fullH + headerOffsetPx).roundToInt().coerceIn(0, placeable.height)
+                    layout(placeable.width, visibleH) {
+                        placeable.placeRelative(0, headerOffsetPx.roundToInt())
+                    }
+                }
         ) {
-            MetroPanoramaHeader(
-                title = panoramaTitle,
-                parallaxProgress = parallaxProgress,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+            ) {
+                MetroPanoramaHeader(
+                    title = panoramaTitle,
+                    parallaxProgress = parallaxProgress,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         MetroPivotTabs(

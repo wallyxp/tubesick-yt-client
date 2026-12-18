@@ -12,6 +12,8 @@ import com.wally.musesicktube.model.SearchCategory
 import com.wally.musesicktube.model.SearchPageResult
 import com.wally.musesicktube.model.SubscribedChannel
 import com.wally.musesicktube.model.TubesickCatalog
+import com.wally.musesicktube.model.VideoComment
+import com.wally.musesicktube.model.VideoCommentsPage
 import com.wally.musesicktube.model.VideoItem
 import com.wally.musesicktube.model.VideoPlaylist
 import com.wally.musesicktube.model.VideoQualityOption
@@ -560,6 +562,203 @@ class YouTubeVideoRepository {
         }
         walk(root)
         found
+    }
+
+    suspend fun fetchVideoComments(
+        videoId: String,
+        continuationToken: String? = null
+    ): VideoCommentsPage = withContext(Dispatchers.IO) {
+        val tokenToFetch = if (!continuationToken.isNullOrBlank()) {
+            continuationToken
+        } else {
+            val initPayload = JSONObject().apply {
+                put("context", createWebContext())
+                put("videoId", videoId)
+            }
+            val initRaw = postJson(
+                urlStr = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+                payload = initPayload,
+                userAgent = WEB_UA,
+                extraHeaders = mapOf("Origin" to "https://www.youtube.com")
+            ) ?: return@withContext VideoCommentsPage()
+            val initRoot = runCatching { JSONObject(initRaw) }.getOrNull()
+                ?: return@withContext VideoCommentsPage()
+            findCommentsContinuationToken(initRoot)
+                ?: return@withContext VideoCommentsPage()
+        }
+
+        val commentsPayload = JSONObject().apply {
+            put("context", createWebContext())
+            put("continuation", tokenToFetch)
+        }
+        val raw = postJson(
+            urlStr = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+            payload = commentsPayload,
+            userAgent = WEB_UA,
+            extraHeaders = mapOf("Origin" to "https://www.youtube.com")
+        ) ?: return@withContext VideoCommentsPage()
+
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return@withContext VideoCommentsPage()
+        parseCommentsResponse(root)
+    }
+
+    private fun findCommentsContinuationToken(root: JSONObject): String? {
+        var token: String? = null
+        fun walk(node: Any?) {
+            if (token != null) return
+            when (node) {
+                is JSONObject -> {
+                    if (node.optString("sectionIdentifier") == "comment-item-section") {
+                        val contents = node.optJSONArray("contents")
+                        if (contents != null) {
+                            for (i in 0 until contents.length()) {
+                                val t = contents.optJSONObject(i)
+                                    ?.optJSONObject("continuationItemRenderer")
+                                    ?.optJSONObject("continuationEndpoint")
+                                    ?.optJSONObject("continuationCommand")
+                                    ?.optString("token")
+                                if (!t.isNullOrBlank()) {
+                                    token = t
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) walk(node.opt(keys.next()))
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i))
+                }
+            }
+        }
+        walk(root)
+        return token
+    }
+
+    private fun parseCommentsResponse(root: JSONObject): VideoCommentsPage {
+        val commentPayloads = HashMap<String, JSONObject>()
+        val mutations = root.optJSONObject("frameworkUpdates")
+            ?.optJSONObject("entityBatchUpdate")
+            ?.optJSONArray("mutations")
+        if (mutations != null) {
+            for (i in 0 until mutations.length()) {
+                val m = mutations.optJSONObject(i) ?: continue
+                val key = m.optString("entityKey")
+                val payload = m.optJSONObject("payload")?.optJSONObject("commentEntityPayload")
+                if (key.isNotBlank() && payload != null) {
+                    commentPayloads[key] = payload
+                }
+            }
+        }
+
+        var countText = ""
+        var nextToken: String? = null
+        val comments = mutableListOf<VideoComment>()
+
+        val endpoints = root.optJSONArray("onResponseReceivedEndpoints") ?: JSONArray()
+        for (i in 0 until endpoints.length()) {
+            val ep = endpoints.optJSONObject(i) ?: continue
+            val items = ep.optJSONObject("reloadContinuationItemsCommand")?.optJSONArray("continuationItems")
+                ?: ep.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+                ?: continue
+
+            for (j in 0 until items.length()) {
+                val item = items.optJSONObject(j) ?: continue
+
+                if (countText.isBlank()) {
+                    val header = item.optJSONObject("commentsHeaderRenderer")
+                    if (header != null) {
+                        countText = readTextRuns(header.optJSONObject("countText")).trim()
+                    }
+                }
+
+                val contToken = item.optJSONObject("continuationItemRenderer")
+                    ?.optJSONObject("continuationEndpoint")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token")
+                if (!contToken.isNullOrBlank()) {
+                    nextToken = contToken
+                    continue
+                }
+
+                val thread = item.optJSONObject("commentThreadRenderer") ?: continue
+                val isPinned = thread.has("pinnedText") ||
+                    thread.optJSONObject("commentViewModel")
+                        ?.optJSONObject("commentViewModel")
+                        ?.has("pinnedText") == true
+
+                val vmKey = thread.optJSONObject("commentViewModel")
+                    ?.optJSONObject("commentViewModel")
+                    ?.optString("commentKey")
+                    .orEmpty()
+
+                val entity = commentPayloads[vmKey]
+                if (entity != null) {
+                    val props = entity.optJSONObject("properties")
+                    val author = entity.optJSONObject("author")
+                    val toolbar = entity.optJSONObject("toolbar")
+                    val text = props?.optJSONObject("content")?.optString("content").orEmpty().trim()
+                    if (text.isNotBlank()) {
+                        val id = props?.optString("commentId")?.takeIf { it.isNotBlank() } ?: vmKey
+                        val authorName = author?.optString("displayName").orEmpty().ifBlank { "youtube user" }
+                        val avatar = normalizeAvatarUrl(author?.optString("avatarThumbnailUrl").orEmpty())
+                        val published = props?.optString("publishedTime").orEmpty().trim()
+                        val likes = toolbar?.optString("likeCountNotliked").orEmpty()
+                            .ifBlank { toolbar?.optString("likeCountLiked").orEmpty() }
+                            .trim()
+                        val isCreator = author?.optBoolean("isCreator", false) == true
+                        comments.add(
+                            VideoComment(
+                                id = id,
+                                authorName = authorName,
+                                authorAvatarUrl = avatar,
+                                text = text,
+                                publishedTimeText = published,
+                                likeCountText = likes,
+                                isCreator = isCreator,
+                                isPinned = isPinned
+                            )
+                        )
+                    }
+                } else {
+                    val cr = thread.optJSONObject("comment")?.optJSONObject("commentRenderer")
+                    if (cr != null) {
+                        val text = readTextRuns(cr.optJSONObject("contentText")).trim()
+                        if (text.isNotBlank()) {
+                            val id = cr.optString("commentId").ifBlank { "${comments.size}_${text.hashCode()}" }
+                            val authorName = readTextRuns(cr.optJSONObject("authorText")).ifBlank { "youtube user" }
+                            val thumbs = cr.optJSONObject("authorThumbnail")?.optJSONArray("thumbnails")
+                            val avatar = if (thumbs != null && thumbs.length() > 0) {
+                                normalizeAvatarUrl(thumbs.getJSONObject(thumbs.length() - 1).optString("url"))
+                            } else ""
+                            val published = readTextRuns(cr.optJSONObject("publishedTimeText")).trim()
+                            val likes = readTextRuns(cr.optJSONObject("voteCount")).trim()
+                            val isCreator = cr.optBoolean("authorIsChannelOwner", false)
+                            comments.add(
+                                VideoComment(
+                                    id = id,
+                                    authorName = authorName,
+                                    authorAvatarUrl = avatar,
+                                    text = text,
+                                    publishedTimeText = published,
+                                    likeCountText = likes,
+                                    isCreator = isCreator,
+                                    isPinned = isPinned || cr.has("pinnedCommentBadge")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return VideoCommentsPage(
+            comments = comments.distinctBy { it.id },
+            totalCountText = countText,
+            continuationToken = nextToken
+        )
     }
 
     // --- YouTube Account, Playlists & Subscriptions Sync (Cookie + SAPISIDHASH) ---

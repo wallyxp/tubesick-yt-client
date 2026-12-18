@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -120,6 +122,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             val variant by viewModel.themeVariant.collectAsState()
             val customAccent by viewModel.customAccentColor.collectAsState()
+            val playerState by viewModel.playerState.collectAsState()
+
+            DisposableEffect(playerState.isPlaying) {
+                if (playerState.isPlaying) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
 
             MusesickTubeTheme(
                 variant = variant,
@@ -196,6 +210,11 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
     val ytAccountInfo by viewModel.ytAccountInfo.collectAsState()
     val isSyncingYt by viewModel.isSyncingYt.collectAsState()
     val syncStatusMessage by viewModel.syncStatusMessage.collectAsState()
+    val comments by viewModel.comments.collectAsState()
+    val commentsCountText by viewModel.commentsCountText.collectAsState()
+    val isLoadingComments by viewModel.isLoadingComments.collectAsState()
+    val isLoadingMoreComments by viewModel.isLoadingMoreComments.collectAsState()
+    val hasMoreComments by viewModel.hasMoreComments.collectAsState()
 
     var showYtLoginDialog by remember { mutableStateOf(false) }
     var showEditCreators by remember { mutableStateOf(false) }
@@ -591,6 +610,12 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                                 likedVideos = liked,
                                 playlists = playlists,
                                 subscriptions = subscriptions,
+                                comments = comments,
+                                commentsCountText = commentsCountText,
+                                isLoadingComments = isLoadingComments,
+                                isLoadingMoreComments = isLoadingMoreComments,
+                                hasMoreComments = hasMoreComments,
+                                onLoadMoreComments = { viewModel.loadMoreComments() },
                                 autoplayNextEnabled = autoplayNextEnabled,
                                 onToggleAutoplayNext = { viewModel.toggleAutoplayNext() },
                                 onRetry = { viewModel.retryActiveVideo() },

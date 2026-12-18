@@ -107,7 +107,7 @@ fun MetroOnboardingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0A0A))
+                    .background(Color.Black)
             ) {
                 Box(
                     modifier = Modifier
@@ -156,7 +156,7 @@ fun MetroOnboardingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0A0A))
+                    .background(Color.Black)
             ) {
                 Box(
                     modifier = Modifier
@@ -229,7 +229,7 @@ fun EditFavoriteCreatorsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0A0A))
+                    .background(Color.Black)
             ) {
                 Box(
                     modifier = Modifier
@@ -298,7 +298,7 @@ fun EditFavoriteGenresDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0A0A))
+                    .background(Color.Black)
             ) {
                 Box(
                     modifier = Modifier

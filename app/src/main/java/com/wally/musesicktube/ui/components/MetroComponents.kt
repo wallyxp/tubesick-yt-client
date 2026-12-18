@@ -131,7 +131,7 @@ import kotlin.math.sin
 
 object MetroColors {
     val Black = Color(0xFF000000)
-    val AppBar = Color(0xFF141414)
+    val AppBar = Color(0xFF000000)
     val SubtleText = Color(0xFF9E9E9E)
     val TilePalette = listOf(
         Color(0xFF1BA1E2),

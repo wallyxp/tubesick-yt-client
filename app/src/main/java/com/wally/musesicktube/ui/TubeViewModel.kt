@@ -17,6 +17,7 @@ import com.wally.musesicktube.model.MetroThemeVariant
 import com.wally.musesicktube.model.PanoramaHeaderMode
 import com.wally.musesicktube.model.SearchCategory
 import com.wally.musesicktube.model.SubscribedChannel
+import com.wally.musesicktube.model.VideoComment
 import com.wally.musesicktube.model.VideoItem
 import com.wally.musesicktube.model.VideoPlaylist
 import com.wally.musesicktube.model.VideoQualityOption
@@ -229,6 +230,25 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isLoadingMorePlaylistVideos = MutableStateFlow(false)
     val isLoadingMorePlaylistVideos: StateFlow<Boolean> = _isLoadingMorePlaylistVideos.asStateFlow()
+
+    // Comments
+    private val _comments = MutableStateFlow<List<VideoComment>>(emptyList())
+    val comments: StateFlow<List<VideoComment>> = _comments.asStateFlow()
+
+    private val _commentsCountText = MutableStateFlow("")
+    val commentsCountText: StateFlow<String> = _commentsCountText.asStateFlow()
+
+    private val _isLoadingComments = MutableStateFlow(false)
+    val isLoadingComments: StateFlow<Boolean> = _isLoadingComments.asStateFlow()
+
+    private val _isLoadingMoreComments = MutableStateFlow(false)
+    val isLoadingMoreComments: StateFlow<Boolean> = _isLoadingMoreComments.asStateFlow()
+
+    private val _hasMoreComments = MutableStateFlow(false)
+    val hasMoreComments: StateFlow<Boolean> = _hasMoreComments.asStateFlow()
+
+    private var commentsContinuationToken: String? = null
+    private var commentsJob: Job? = null
 
     private var activeChannelPlaylistId: String? = null
     private var activeChannelPlaylistContinuation: String? = null
@@ -677,6 +697,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private fun extractAndStart(videoId: String, fallbackItem: VideoItem) {
         extractJob?.cancel()
         relatedJob?.cancel()
+        loadComments(videoId)
         extractJob = viewModelScope.launch {
             _isExtractingVideo.value = true
             _extractError.value = null
@@ -1070,6 +1091,44 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         _hapticsEnabled.value = enabled
     }
 
+    private fun loadComments(videoId: String) {
+        commentsJob?.cancel()
+        _comments.value = emptyList()
+        _commentsCountText.value = ""
+        _hasMoreComments.value = false
+        commentsContinuationToken = null
+        _isLoadingMoreComments.value = false
+        commentsJob = viewModelScope.launch {
+            _isLoadingComments.value = true
+            val page = runCatching { ytRepo.fetchVideoComments(videoId) }
+                .getOrDefault(com.wally.musesicktube.model.VideoCommentsPage())
+            _comments.value = page.comments
+            _commentsCountText.value = page.totalCountText
+            commentsContinuationToken = page.continuationToken
+            _hasMoreComments.value = !page.continuationToken.isNullOrBlank()
+            _isLoadingComments.value = false
+        }
+    }
+
+    fun loadMoreComments() {
+        val videoId = _activeVideo.value?.id ?: return
+        val token = commentsContinuationToken ?: return
+        if (_isLoadingMoreComments.value) return
+        viewModelScope.launch {
+            _isLoadingMoreComments.value = true
+            val page = runCatching { ytRepo.fetchVideoComments(videoId, token) }
+                .getOrDefault(com.wally.musesicktube.model.VideoCommentsPage())
+            val merged = (_comments.value + page.comments).distinctBy { it.id }
+            _comments.value = merged
+            if (page.totalCountText.isNotBlank()) {
+                _commentsCountText.value = page.totalCountText
+            }
+            commentsContinuationToken = page.continuationToken
+            _hasMoreComments.value = !page.continuationToken.isNullOrBlank()
+            _isLoadingMoreComments.value = false
+        }
+    }
+
     fun unlockSecretThemes() {
         if (!_secretThemesUnlocked.value) {
             settingsRepo.setSecretThemesUnlocked(true)
@@ -1109,8 +1168,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         updateJob = viewModelScope.launch {
             val app = getApplication<Application>()
             val currentVersion = runCatching {
-                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.002"
-            }.getOrDefault("1.002")
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.002.18"
+            }.getOrDefault("1.002.18")
 
             _updateState.value = AppUpdateState.Checking
             val result = updateRepo.checkForUpdates(currentVersion)

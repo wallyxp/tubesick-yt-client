@@ -53,6 +53,25 @@ data class CaptionTrackOption(
 )
 
 @Immutable
+data class VideoComment(
+    val id: String,
+    val authorName: String,
+    val authorAvatarUrl: String = "",
+    val text: String,
+    val publishedTimeText: String = "",
+    val likeCountText: String = "",
+    val isCreator: Boolean = false,
+    val isPinned: Boolean = false
+)
+
+@Immutable
+data class VideoCommentsPage(
+    val comments: List<VideoComment> = emptyList(),
+    val totalCountText: String = "",
+    val continuationToken: String? = null
+)
+
+@Immutable
 data class VideoStreamDetails(
     val video: VideoItem,
     val description: String = "",
