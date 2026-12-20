@@ -284,12 +284,27 @@ data class MetroFontSizes(
 }
 
 object GreetingHelper {
-    fun getClaudeGreeting(hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): String {
-        return when (hour) {
-            in 5..11 -> "good morning"
-            in 12..16 -> "good afternoon"
-            in 17..21 -> "good evening"
-            else -> "happy late night"
+    fun getClaudeGreeting(
+        hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        name: String? = null,
+        seed: Int = Calendar.getInstance().get(Calendar.MINUTE) + Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
+    ): String {
+        val cleanName = name?.trim()?.substringBefore(" ")?.takeIf { it.isNotBlank() }?.lowercase()
+        val timeVariants = when (hour) {
+            in 5..11 -> listOf("good morning", "morning")
+            in 12..16 -> listOf("good afternoon", "afternoon")
+            in 17..21 -> listOf("good evening", "evening")
+            else -> listOf("hello night owl")
+        }
+        val generalVariants = listOf("hey there", "back at it?")
+        val pool = timeVariants + generalVariants
+        val idx = (if (seed < 0) -seed else seed) % pool.size
+        val base = pool[idx]
+        if (cleanName == null) return base
+        return if (base.endsWith("?")) {
+            "${base.dropLast(1)}, $cleanName?"
+        } else {
+            "$base, $cleanName"
         }
     }
 }

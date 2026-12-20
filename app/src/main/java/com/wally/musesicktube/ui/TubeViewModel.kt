@@ -216,6 +216,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     private val _hapticsEnabled = MutableStateFlow(settingsRepo.isHapticsEnabled())
     val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
 
+    private val _autoHideBottomBar = MutableStateFlow(settingsRepo.isAutoHideBottomBarEnabled())
+    val autoHideBottomBar: StateFlow<Boolean> = _autoHideBottomBar.asStateFlow()
+
+    private val _mixedFeedMode = MutableStateFlow(settingsRepo.isMixedFeedMode())
+    val mixedFeedMode: StateFlow<Boolean> = _mixedFeedMode.asStateFlow()
+
     private val _secretThemesUnlocked = MutableStateFlow(settingsRepo.isSecretThemesUnlocked())
     val secretThemesUnlocked: StateFlow<Boolean> = _secretThemesUnlocked.asStateFlow()
 
@@ -1091,6 +1097,16 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         _hapticsEnabled.value = enabled
     }
 
+    fun setAutoHideBottomBar(enabled: Boolean) {
+        settingsRepo.setAutoHideBottomBarEnabled(enabled)
+        _autoHideBottomBar.value = enabled
+    }
+
+    fun setMixedFeedMode(enabled: Boolean) {
+        settingsRepo.setMixedFeedMode(enabled)
+        _mixedFeedMode.value = enabled
+    }
+
     private fun loadComments(videoId: String) {
         commentsJob?.cancel()
         _comments.value = emptyList()
@@ -1168,8 +1184,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         updateJob = viewModelScope.launch {
             val app = getApplication<Application>()
             val currentVersion = runCatching {
-                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.002.18"
-            }.getOrDefault("1.002.18")
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.42003"
+            }.getOrDefault("1.42003")
 
             _updateState.value = AppUpdateState.Checking
             val result = updateRepo.checkForUpdates(currentVersion)

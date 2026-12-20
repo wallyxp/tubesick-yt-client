@@ -104,6 +104,8 @@ fun TubeSettingsScreen(
     preferAv1: Boolean,
     backgroundAudioEnabled: Boolean,
     hapticsEnabled: Boolean = true,
+    autoHideBottomBar: Boolean = false,
+    mixedFeedMode: Boolean = false,
     favoriteCreators: List<String>,
     favoriteGenres: List<String>,
     ytAccountInfo: YtAccountInfo?,
@@ -124,6 +126,8 @@ fun TubeSettingsScreen(
     onPreferAv1Change: (Boolean) -> Unit,
     onToggleBackgroundAudio: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit = {},
+    onToggleAutoHideBottomBar: (Boolean) -> Unit = {},
+    onMixedFeedModeChange: (Boolean) -> Unit = {},
     onOpenEditCreators: () -> Unit = {},
     onOpenEditGenres: () -> Unit = {},
     onOpenThemeSettings: () -> Unit,
@@ -288,6 +292,47 @@ fun TubeSettingsScreen(
                 }
             }
 
+            // For You Feed Layout Card
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.82f), RectangleShape)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.24f), RectangleShape)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("FOR YOU FEED", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accent)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(false to "categorized", true to "mixed").forEach { (isMixed, lbl) ->
+                            val selected = mixedFeedMode == isMixed
+                            Text(
+                                text = lbl,
+                                fontSize = 13.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .background(if (selected) accent else Color.Black, RectangleShape)
+                                    .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.36f), RectangleShape)
+                                    .clickable {
+                                        MetroHaptics.click(view, hapticsEnabled)
+                                        onMixedFeedModeChange(isMixed)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (mixedFeedMode) {
+                            "continue watching followed by mixed suggested videos one after another"
+                        } else {
+                            "grouped by related creators, chosen creators, and genres"
+                        },
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.62f)
+                    )
+                }
+            }
+
             // Appearance & Theme Card
             item {
                 Column(
@@ -338,6 +383,13 @@ fun TubeSettingsScreen(
                         }
                     }
                     SettingsDivider()
+                    SettingsSwitchRow(
+                        title = "auto-hide bottom bar",
+                        subtitle = "slide bottom bar down when scrolling down, up when scrolling up",
+                        checked = autoHideBottomBar,
+                        onCheckedChange = onToggleAutoHideBottomBar
+                    )
+                    SettingsDivider()
                     SettingsNavRow(
                         title = "metro font sizes",
                         subtitle = if (fontSizes == MetroFontSizes.Default) "default · live sample window" else "custom · live sample window",
@@ -374,7 +426,7 @@ fun TubeSettingsScreen(
                     }
                     if (panoramaMode == PanoramaHeaderMode.TIME_GREETING) {
                         Text(
-                            text = "preview: \"${GreetingHelper.getClaudeGreeting()}\"",
+                            text = "preview: \"${GreetingHelper.getClaudeGreeting(name = ytAccountInfo?.name)}\"",
                             fontSize = 12.5.sp,
                             color = Color.White.copy(alpha = 0.65f)
                         )
@@ -662,7 +714,7 @@ fun TubeSettingsScreen(
                 val versionName = remember(context) {
                     runCatching {
                         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                    }.getOrNull() ?: "1.002.18"
+                    }.getOrNull() ?: "1.42003"
                 }
                 Column(
                     modifier = Modifier

@@ -99,6 +99,7 @@ fun MetroHomeScreen(
     likedVideos: List<VideoItem>,
     subscriptions: List<SubscribedChannel>,
     hasMiniPlayer: Boolean,
+    mixedFeedMode: Boolean = false,
     onRefreshFeeds: () -> Unit,
     onLoadMoreSection: (String) -> Unit = {},
     onVideoClick: (VideoItem) -> Unit,
@@ -220,6 +221,7 @@ fun MetroHomeScreen(
                     loadingSections = loadingHomeSections,
                     history = history,
                     hasMiniPlayer = hasMiniPlayer,
+                    mixedFeedMode = mixedFeedMode,
                     onRefresh = onRefreshFeeds,
                     onLoadMoreSection = onLoadMoreSection,
                     onVideoClick = onVideoClick,
@@ -270,6 +272,7 @@ private fun MetroForYouFeedPage(
     loadingSections: Set<String>,
     history: List<VideoItem>,
     hasMiniPlayer: Boolean,
+    mixedFeedMode: Boolean = false,
     onRefresh: () -> Unit,
     onLoadMoreSection: (String) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
@@ -293,6 +296,27 @@ private fun MetroForYouFeedPage(
         return
     }
 
+    val mixedVideos = remember(feeds, mixedFeedMode) {
+        if (!mixedFeedMode) emptyList()
+        else {
+            val buckets = buildList {
+                if (feeds.fromChosenCreators.isNotEmpty()) add(feeds.fromChosenCreators)
+                if (feeds.fromRelatedCreators.isNotEmpty()) add(feeds.fromRelatedCreators)
+                feeds.genreHighlights.forEach { (_, list) ->
+                    if (list.isNotEmpty()) add(list)
+                }
+            }
+            val maxLen = buckets.maxOfOrNull { it.size } ?: 0
+            val interleaved = ArrayList<VideoItem>()
+            for (i in 0 until maxLen) {
+                for (bucket in buckets) {
+                    if (i < bucket.size) interleaved.add(bucket[i])
+                }
+            }
+            interleaved.distinctBy { it.id }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
@@ -311,61 +335,95 @@ private fun MetroForYouFeedPage(
             }
         }
 
-        // 2. Suggested Related Creators
-        if (feeds.relatedCreators.isNotEmpty()) {
-            item {
-                RelatedCreatorsSection(
-                    creators = feeds.relatedCreators,
-                    onCreatorClick = onCreatorClick
+        if (mixedFeedMode) {
+            itemsIndexed(mixedVideos, key = { idx, v -> "mixed_${v.id}_$idx" }) { idx, vid ->
+                val tileColor = MetroColors.TilePalette[(idx + 12) % MetroColors.TilePalette.size]
+                MetroVideoLiveTile(
+                    video = vid,
+                    tileColor = tileColor,
+                    seed = idx + 12,
+                    height = 196.dp,
+                    onClick = { onVideoClick(vid) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
                 )
             }
-        }
 
-        // 3. Videos from Chosen Creators
-        if (feeds.fromChosenCreators.isNotEmpty()) {
-            item {
-                VideoTileSection(
-                    sectionTitle = "from your chosen creators",
-                    actionLabel = "refresh",
-                    onActionClick = onRefresh,
-                    videos = feeds.fromChosenCreators,
-                    seedOffset = 6,
-                    wideFirst = true,
-                    onVideoClick = onVideoClick
-                )
+            if (feeds.relatedContinuationTokens.isNotEmpty()) {
+                item(key = "mixed_load_more") {
+                    LaunchedEffect(mixedVideos.size) {
+                        if ("related_creators" !in loadingSections) {
+                            onLoadMoreSection("related_creators")
+                        }
+                    }
+                    if ("related_creators" in loadingSections) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MetroCirclingDots(dotColor = Color.White, ringSize = 24.dp, dotRadius = 2.2.dp)
+                        }
+                    }
+                }
             }
-        }
-
-        // 4. Recent & Suggested Videos from Related Creators (with horizontal load-more)
-        if (feeds.fromRelatedCreators.isNotEmpty()) {
-            item {
-                VideoTileSection(
-                    sectionTitle = "suggested from related creators",
-                    videos = feeds.fromRelatedCreators,
-                    seedOffset = 14,
-                    wideFirst = false,
-                    hasMore = feeds.relatedContinuationTokens.isNotEmpty(),
-                    isLoadingMore = "related_creators" in loadingSections,
-                    onLoadMore = { onLoadMoreSection("related_creators") },
-                    onVideoClick = onVideoClick
-                )
+        } else {
+            // 2. Suggested Related Creators
+            if (feeds.relatedCreators.isNotEmpty()) {
+                item {
+                    RelatedCreatorsSection(
+                        creators = feeds.relatedCreators,
+                        onCreatorClick = onCreatorClick
+                    )
+                }
             }
-        }
 
-        // 5. Tailored Genres (each with horizontal load-more)
-        feeds.genreHighlights.forEachIndexed { idx, (genre, list) ->
-            val key = "genre_$genre"
-            item(key = key) {
-                VideoTileSection(
-                    sectionTitle = genre.lowercase(),
-                    videos = list,
-                    seedOffset = 22 + idx * 7,
-                    wideFirst = idx % 2 == 0,
-                    hasMore = feeds.genreContinuations.containsKey(genre),
-                    isLoadingMore = key in loadingSections,
-                    onLoadMore = { onLoadMoreSection(key) },
-                    onVideoClick = onVideoClick
-                )
+            // 3. Videos from Chosen Creators
+            if (feeds.fromChosenCreators.isNotEmpty()) {
+                item {
+                    VideoTileSection(
+                        sectionTitle = "from your chosen creators",
+                        actionLabel = "refresh",
+                        onActionClick = onRefresh,
+                        videos = feeds.fromChosenCreators,
+                        seedOffset = 6,
+                        wideFirst = true,
+                        onVideoClick = onVideoClick
+                    )
+                }
+            }
+
+            // 4. Recent & Suggested Videos from Related Creators (with horizontal load-more)
+            if (feeds.fromRelatedCreators.isNotEmpty()) {
+                item {
+                    VideoTileSection(
+                        sectionTitle = "suggested from related creators",
+                        videos = feeds.fromRelatedCreators,
+                        seedOffset = 14,
+                        wideFirst = false,
+                        hasMore = feeds.relatedContinuationTokens.isNotEmpty(),
+                        isLoadingMore = "related_creators" in loadingSections,
+                        onLoadMore = { onLoadMoreSection("related_creators") },
+                        onVideoClick = onVideoClick
+                    )
+                }
+            }
+
+            // 5. Tailored Genres (each with horizontal load-more)
+            feeds.genreHighlights.forEachIndexed { idx, (genre, list) ->
+                val key = "genre_$genre"
+                item(key = key) {
+                    VideoTileSection(
+                        sectionTitle = genre.lowercase(),
+                        videos = list,
+                        seedOffset = 22 + idx * 7,
+                        wideFirst = idx % 2 == 0,
+                        hasMore = feeds.genreContinuations.containsKey(genre),
+                        isLoadingMore = key in loadingSections,
+                        onLoadMore = { onLoadMoreSection(key) },
+                        onVideoClick = onVideoClick
+                    )
+                }
             }
         }
 

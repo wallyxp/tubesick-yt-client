@@ -74,10 +74,11 @@ class TubeModelsAndParserTest {
 
     @Test
     fun greetingHelper_mapsAllHoursCleanly() {
-        assertEquals("good morning", GreetingHelper.getClaudeGreeting(8))
-        assertEquals("good afternoon", GreetingHelper.getClaudeGreeting(14))
-        assertEquals("good evening", GreetingHelper.getClaudeGreeting(19))
-        assertEquals("happy late night", GreetingHelper.getClaudeGreeting(2))
+        assertEquals("good morning", GreetingHelper.getClaudeGreeting(8, seed = 0))
+        assertEquals("good afternoon", GreetingHelper.getClaudeGreeting(14, seed = 0))
+        assertEquals("good evening", GreetingHelper.getClaudeGreeting(19, seed = 0))
+        assertEquals("hello night owl", GreetingHelper.getClaudeGreeting(2, seed = 0))
+        assertEquals("hello night owl, wally", GreetingHelper.getClaudeGreeting(2, name = "Wally", seed = 0))
     }
 
     @Test

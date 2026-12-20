@@ -62,16 +62,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.wally.musesicktube.model.GreetingHelper
@@ -235,6 +241,8 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
     val backgroundAudioEnabled by viewModel.backgroundAudioEnabled.collectAsState()
     val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsState()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
+    val autoHideBottomBar by viewModel.autoHideBottomBar.collectAsState()
+    val mixedFeedMode by viewModel.mixedFeedMode.collectAsState()
     val secretThemesUnlocked by viewModel.secretThemesUnlocked.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val canInstallPackages by viewModel.canInstallPackages.collectAsState()
@@ -247,6 +255,51 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
         if (showHeheBar) {
             delay(3000L)
             showHeheBar = false
+        }
+    }
+
+    var bottomBarHeightPx by remember { mutableStateOf(0f) }
+    var isBottomBarHidden by remember { mutableStateOf(false) }
+    val scrollTriggerPx = with(LocalDensity.current) { 10.dp.toPx() }
+    var scrollDirectionAccum by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(autoHideBottomBar, screen, showHeheBar) {
+        if (!autoHideBottomBar || showHeheBar) {
+            isBottomBarHidden = false
+            scrollDirectionAccum = 0f
+        }
+    }
+    LaunchedEffect(screen) {
+        isBottomBarHidden = false
+        scrollDirectionAccum = 0f
+    }
+
+    val bottomBarHideFraction by animateFloatAsState(
+        targetValue = if (autoHideBottomBar && !showHeheBar && isBottomBarHidden) 1f else 0f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 260 else 0, easing = MetroExpoEase),
+        label = "bottom_bar_hide_fraction"
+    )
+
+    val bottomBarNestedScroll = remember(autoHideBottomBar, showHeheBar, scrollTriggerPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!autoHideBottomBar || showHeheBar || available.y == 0f) {
+                    return Offset.Zero
+                }
+                val dy = available.y
+                if ((dy < 0f && scrollDirectionAccum > 0f) || (dy > 0f && scrollDirectionAccum < 0f)) {
+                    scrollDirectionAccum = 0f
+                }
+                scrollDirectionAccum += dy
+                if (scrollDirectionAccum <= -scrollTriggerPx) {
+                    isBottomBarHidden = true
+                    scrollDirectionAccum = 0f
+                } else if (scrollDirectionAccum >= scrollTriggerPx) {
+                    isBottomBarHidden = false
+                    scrollDirectionAccum = 0f
+                }
+                return Offset.Zero
+            }
         }
     }
 
@@ -279,10 +332,10 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
         }
     }
 
-    val panoramaTitle = remember(panoramaMode, panoramaCustomText) {
+    val panoramaTitle = remember(panoramaMode, panoramaCustomText, ytAccountInfo?.name) {
         when (panoramaMode) {
             PanoramaHeaderMode.BRAND -> "tubesick"
-            PanoramaHeaderMode.TIME_GREETING -> GreetingHelper.getClaudeGreeting()
+            PanoramaHeaderMode.TIME_GREETING -> GreetingHelper.getClaudeGreeting(name = ytAccountInfo?.name)
             PanoramaHeaderMode.CUSTOM -> panoramaCustomText.trim().ifBlank { "tubesick" }
         }
     }
@@ -375,6 +428,7 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(bottomBarNestedScroll)
                     .graphicsLayer {
                         if (animationsEnabled && (bootHomeAlpha < 0.999f || bootHomeRot > 0.01f)) {
                             cameraDistance = 16f * density
@@ -457,6 +511,7 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                                 likedVideos = liked,
                                 subscriptions = subscriptions,
                                 hasMiniPlayer = activeVideo != null,
+                                mixedFeedMode = mixedFeedMode,
                                 onRefreshFeeds = { viewModel.refreshHomeFeeds() },
                                 onLoadMoreSection = { viewModel.loadMoreHomeSection(it) },
                                 onVideoClick = { viewModel.playVideo(it) },
@@ -547,8 +602,12 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                                 onPreferAv1Change = { viewModel.setPreferAv1(it) },
                                 backgroundAudioEnabled = backgroundAudioEnabled,
                                 hapticsEnabled = hapticsEnabled,
+                                autoHideBottomBar = autoHideBottomBar,
+                                mixedFeedMode = mixedFeedMode,
                                 onToggleBackgroundAudio = { viewModel.setBackgroundAudioEnabled(it) },
                                 onToggleHaptics = { viewModel.setHapticsEnabled(it) },
+                                onToggleAutoHideBottomBar = { viewModel.setAutoHideBottomBar(it) },
+                                onMixedFeedModeChange = { viewModel.setMixedFeedMode(it) },
                                 onOpenEditCreators = { showEditCreators = true },
                                 onOpenEditGenres = { showEditGenres = true },
                                 onOpenThemeSettings = { viewModel.navigateTo(TubeScreen.SETTINGS_THEME) },
@@ -683,6 +742,20 @@ private fun TubeAppRoot(viewModel: TubeViewModel) {
                         }
                     }
                     MetroBottomAppBar(
+                        modifier = Modifier
+                            .clipToBounds()
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                val fullH = placeable.height.toFloat()
+                                if (bottomBarHeightPx != fullH) {
+                                    bottomBarHeightPx = fullH
+                                }
+                                val offsetPx = (fullH * bottomBarHideFraction).roundToInt().coerceIn(0, placeable.height)
+                                val visibleH = (placeable.height - offsetPx).coerceIn(0, placeable.height)
+                                layout(placeable.width, visibleH) {
+                                    placeable.placeRelative(0, offsetPx)
+                                }
+                            },
                         onSearchClick = { viewModel.navigateTo(TubeScreen.SEARCH) },
                         onSettingsClick = {
                             viewModel.navigateTo(TubeScreen.SETTINGS)

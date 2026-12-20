@@ -38,6 +38,8 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_BG_AUDIO = "background_audio_enabled"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next_enabled"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        private const val KEY_AUTO_HIDE_BOTTOM_BAR = "auto_hide_bottom_bar"
+        private const val KEY_MIXED_FEED_MODE = "mixed_feed_mode"
         private const val KEY_FONT_PANORAMA = "font_panorama"
         private const val KEY_FONT_PIVOT = "font_pivot"
         private const val KEY_FONT_SECTION = "font_section"
@@ -226,6 +228,18 @@ class SettingsRepository(private val context: Context) {
 
     fun setHapticsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, enabled).apply()
+    }
+
+    fun isAutoHideBottomBarEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_HIDE_BOTTOM_BAR, false)
+
+    fun setAutoHideBottomBarEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_HIDE_BOTTOM_BAR, enabled).apply()
+    }
+
+    fun isMixedFeedMode(): Boolean = prefs.getBoolean(KEY_MIXED_FEED_MODE, false)
+
+    fun setMixedFeedMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MIXED_FEED_MODE, enabled).apply()
     }
 
     fun getFontSizes(): MetroFontSizes {
