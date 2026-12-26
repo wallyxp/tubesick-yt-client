@@ -7,17 +7,21 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +49,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.FastForward
@@ -467,6 +473,31 @@ fun MetroWatchScreen(
         var videoZoom by remember { mutableFloatStateOf(1f) }
         var videoPan by remember { mutableStateOf(Offset.Zero) }
 
+        // Double-tap left/right skip state & animation
+        var seekOverlaySide by remember { mutableIntStateOf(0) } // -1 = back, 1 = forward, 0 = hidden
+        var lastSeekSide by remember { mutableIntStateOf(1) }
+        var seekOverlaySeconds by remember { mutableIntStateOf(0) }
+        var seekOverlayNonce by remember { mutableIntStateOf(0) }
+        var seekTapOrigin by remember { mutableStateOf(Offset.Zero) }
+        val seekRippleProgress = remember { Animatable(0f) }
+
+        LaunchedEffect(seekOverlayNonce) {
+            if (seekOverlayNonce > 0) {
+                if (animationsEnabled) {
+                    seekRippleProgress.snapTo(0f)
+                    seekRippleProgress.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
+                } else {
+                    seekRippleProgress.snapTo(1f)
+                }
+            }
+        }
+        LaunchedEffect(seekOverlayNonce) {
+            if (seekOverlayNonce > 0) {
+                kotlinx.coroutines.delay(750L)
+                seekOverlaySide = 0
+            }
+        }
+
         LaunchedEffect(isFullscreen) {
             if (!isFullscreen) {
                 videoZoom = 1f
@@ -537,9 +568,41 @@ fun MetroWatchScreen(
                         }
                     )
                 }
-                .clickable {
-                    showHud = !showHud
-                    if (showHud) hudInteractionNonce++
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            showHud = !showHud
+                            if (showHud) hudInteractionNonce++
+                        },
+                        onDoubleTap = { offset ->
+                            when {
+                                offset.x < size.width * 0.42f -> {
+                                    seekOverlaySeconds = if (seekOverlaySide == -1) seekOverlaySeconds + 10 else 10
+                                    seekOverlaySide = -1
+                                    lastSeekSide = -1
+                                    seekTapOrigin = offset
+                                    seekOverlayNonce++
+                                    MetroHaptics.tick(view, hapticsEnabled)
+                                    playerManager.seekBy(-10_000L)
+                                }
+                                offset.x > size.width * 0.58f -> {
+                                    seekOverlaySeconds = if (seekOverlaySide == 1) seekOverlaySeconds + 10 else 10
+                                    seekOverlaySide = 1
+                                    lastSeekSide = 1
+                                    seekTapOrigin = offset
+                                    seekOverlayNonce++
+                                    MetroHaptics.tick(view, hapticsEnabled)
+                                    playerManager.seekBy(10_000L)
+                                }
+                                else -> {
+                                    MetroHaptics.click(view, hapticsEnabled)
+                                    playerManager.togglePlayPause()
+                                    showHud = true
+                                    hudInteractionNonce++
+                                }
+                            }
+                        }
+                    )
                 }
         ) {
             AndroidView(
@@ -596,6 +659,80 @@ fun MetroWatchScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     MetroCirclingDots(dotColor = Color.White, ringSize = 42.dp, dotRadius = 3.2.dp)
+                }
+            }
+
+            // Double-tap Left / Right Skip Overlay (works in both main player and fullscreen)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = seekOverlaySide != 0,
+                enter = if (animationsEnabled) fadeIn(tween(120)) else androidx.compose.animation.EnterTransition.None,
+                exit = if (animationsEnabled) fadeOut(tween(240)) else androidx.compose.animation.ExitTransition.None,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val isForward = lastSeekSide == 1
+                val p = seekRippleProgress.value
+                val chevIcon = if (isForward) Icons.Default.ChevronRight else Icons.Default.ChevronLeft
+                val iconSz = if (isFullscreen) 32.dp else 24.dp
+                val labelSp = if (isFullscreen) 15.sp else 12.5.sp
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Expanding translucent curved ripple arc on the tapped side
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val halfW = size.width * 0.48f
+                        val centerX = if (isForward) size.width + size.width * 0.14f else -size.width * 0.14f
+                        val centerY = seekTapOrigin.y.takeIf { it > 0f } ?: (size.height * 0.5f)
+                        val maxR = kotlin.math.hypot(halfW, size.height * 0.65f) * 1.15f
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.14f),
+                            radius = maxR,
+                            center = Offset(centerX, centerY)
+                        )
+                        if (p < 0.999f) {
+                            val rippleOrigin = Offset(
+                                x = if (isForward) seekTapOrigin.x.coerceAtLeast(size.width * 0.55f) else seekTapOrigin.x.coerceAtMost(size.width * 0.45f),
+                                y = centerY
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.24f * (1f - p)),
+                                radius = (size.height * 0.9f) * (0.2f + 0.8f * p),
+                                center = rippleOrigin
+                            )
+                        }
+                    }
+
+                    // Staggered triple-chevron pulse + cumulative seconds label
+                    Column(
+                        modifier = Modifier
+                            .align(if (isForward) Alignment.CenterEnd else Alignment.CenterStart)
+                            .fillMaxWidth(0.42f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy((-8).dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (i in 0..2) {
+                                val order = if (isForward) i else (2 - i)
+                                val wave = ((p * 2.2f) - order * 0.35f).coerceIn(0f, 1f)
+                                val chevAlpha = if (animationsEnabled) {
+                                    (0.32f + 0.68f * kotlin.math.sin(wave * Math.PI).toFloat()).coerceIn(0.32f, 1f)
+                                } else 1f
+                                Icon(
+                                    imageVector = chevIcon,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = chevAlpha),
+                                    modifier = Modifier.size(iconSz)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isForward) "+${seekOverlaySeconds}s" else "-${seekOverlaySeconds}s",
+                            fontFamily = GoogleSansFontFamily,
+                            fontSize = labelSp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
                 }
             }
 

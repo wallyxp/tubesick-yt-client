@@ -1,5 +1,6 @@
 package com.wally.musesicktube.repository
 
+import android.util.Log
 import com.wally.musesicktube.model.AudioTrackOption
 import com.wally.musesicktube.model.CaptionTrackOption
 import com.wally.musesicktube.model.ChannelPageData
@@ -19,10 +20,13 @@ import com.wally.musesicktube.model.VideoPlaylist
 import com.wally.musesicktube.model.VideoQualityOption
 import com.wally.musesicktube.model.VideoStreamDetails
 import com.wally.musesicktube.model.YtAccountInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -34,6 +38,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 data class HomeFeeds(
@@ -65,6 +70,13 @@ class YouTubeVideoRepository {
     @Volatile
     var cookie: String? = null
 
+    @Volatile
+    private var searchPostBlockedUntilMs: Long = 0L
+
+    fun resetRateLimitHints() {
+        searchPostBlockedUntilMs = 0L
+    }
+
     private val streamCache = mutableMapOf<String, VideoStreamDetails>()
 
     fun extractVideoIdFromInput(input: String): String? {
@@ -83,13 +95,22 @@ class YouTubeVideoRepository {
     suspend fun loadPersonalizedForYouFeed(
         favoriteCreators: List<String>,
         favoriteGenres: List<String>,
-        subscribedChannels: List<SubscribedChannel> = emptyList()
+        subscribedChannels: List<SubscribedChannel> = emptyList(),
+        seenVideoIds: Set<String> = emptySet(),
+        previousGenreContinuations: Map<String, String> = emptyMap(),
+        refreshSeed: Int = 0
     ): HomeFeeds = coroutineScope {
-        val creatorSeeds = (favoriteCreators + subscribedChannels.map { it.name })
+        val allCreatorSeeds = (favoriteCreators + subscribedChannels.map { it.name })
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
-            .take(5)
+
+        val creatorSeeds = if (allCreatorSeeds.size > 5 && refreshSeed > 0) {
+            val offset = (refreshSeed * 3) % allCreatorSeeds.size
+            (allCreatorSeeds.drop(offset) + allCreatorSeeds.take(offset)).take(5)
+        } else {
+            allCreatorSeeds.take(5)
+        }
 
         val genreSeeds = favoriteGenres
             .map { it.trim() }
@@ -98,14 +119,78 @@ class YouTubeVideoRepository {
             .ifEmpty { listOf("4k hdr nature", "tech & reviews", "science & physics", "music & live", "space & cosmos") }
             .take(5)
 
-        // Fetch chosen creators in parallel
+        val creatorModifiers = listOf("", "latest", "new videos", "best videos")
+        val creatorMod = creatorModifiers[refreshSeed.coerceAtLeast(0) % creatorModifiers.size]
+
+        val subChannelIdByName = subscribedChannels
+            .filter { it.channelId.startsWith("UC") }
+            .associate { it.name.trim().lowercase() to it.channelId.trim() }
+
+        // Limit burst concurrency so YouTube doesn't throttle cold starts
+        val requestGate = Semaphore(3)
+
+        // Fetch chosen creators with bounded concurrency (rotating modifier on refresh for fresh videos)
         val creatorJobs = creatorSeeds.map { creator ->
-            async { creator to searchContent(creator, SearchCategory.VIDEOS) }
+            async {
+                requestGate.withPermit {
+                    val query = if (creatorMod.isBlank()) creator else "$creator $creatorMod"
+                    val page = try {
+                        val primary = searchContent(query, SearchCategory.VIDEOS)
+                        if (primary.videos.isEmpty() && creatorMod.isNotBlank()) {
+                            searchContent(creator, SearchCategory.VIDEOS)
+                        } else {
+                            primary
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w("TubeRepo", "creator search failed for '$creator': ${e.message}")
+                        SearchPageResult()
+                    }
+                    val finalPage = if (page.videos.isEmpty()) {
+                        val cid = subChannelIdByName[creator.lowercase()]
+                        val rssVideos = if (!cid.isNullOrBlank()) fetchChannelRssVideos(cid, creator) else emptyList()
+                        if (rssVideos.isNotEmpty()) SearchPageResult(videos = rssVideos) else page
+                    } else {
+                        page
+                    }
+                    creator to finalPage
+                }
+            }
         }
 
-        // Fetch genre queries in parallel (preserving continuation tokens for horizontal scroll loading)
+        // Fetch genre queries with bounded concurrency (using continuation token or rotated query on refresh)
         val genreJobs = genreSeeds.map { genre ->
-            async { genre to searchContent("$genre recent videos 4k", SearchCategory.VIDEOS) }
+            async {
+                requestGate.withPermit {
+                    val prevToken = if (refreshSeed > 0) previousGenreContinuations[genre] else null
+                    val genreQueries = listOf(
+                        "$genre recent videos 4k",
+                        "$genre latest videos",
+                        "$genre best videos",
+                        "$genre new uploads"
+                    )
+                    val fallbackQuery = genreQueries[refreshSeed.coerceAtLeast(0) % genreQueries.size]
+                    val page = try {
+                        val fromContinuation = if (!prevToken.isNullOrBlank()) {
+                            searchContent("", SearchCategory.VIDEOS, continuationToken = prevToken)
+                        } else {
+                            null
+                        }
+                        if (fromContinuation != null && fromContinuation.videos.isNotEmpty()) {
+                            fromContinuation
+                        } else {
+                            searchContent(fallbackQuery, SearchCategory.VIDEOS)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w("TubeRepo", "genre search failed for '$genre': ${e.message}")
+                        SearchPageResult()
+                    }
+                    genre to page
+                }
+            }
         }
 
         val creatorResults = creatorJobs.awaitAll()
@@ -171,6 +256,14 @@ class YouTubeVideoRepository {
             }
         }
 
+        val hasAnyVideos = fromChosen.isNotEmpty() ||
+            fromRelated.isNotEmpty() ||
+            genreResults.any { it.second.videos.isNotEmpty() }
+
+        if (!hasAnyVideos) {
+            return@coroutineScope HomeFeeds()
+        }
+
         // Supplement related creators from TubesickCatalog matching chosen genres if thin
         if (discoveredCreators.size < 6) {
             TubesickCatalog.CREATORS
@@ -191,16 +284,30 @@ class YouTubeVideoRepository {
                 }
         }
 
-        HomeFeeds(
-            fromChosenCreators = fromChosen.distinctBy { it.id }.take(18),
-            relatedCreators = discoveredCreators.values.take(14),
-            fromRelatedCreators = fromRelated.distinctBy { it.id }.take(20),
+        fun pickFresh(list: List<VideoItem>, limit: Int): List<VideoItem> {
+            val deduped = list.distinctBy { it.id }
+            if (seenVideoIds.isEmpty() && refreshSeed == 0) return deduped.take(limit)
+            val unseen = deduped.filter { it.id !in seenVideoIds }
+            val seen = deduped.filter { it.id in seenVideoIds }
+            val ordered = if (refreshSeed > 0) unseen.shuffled() + seen.shuffled() else unseen + seen
+            return ordered.take(limit)
+        }
+
+        val result = HomeFeeds(
+            fromChosenCreators = pickFresh(fromChosen, 18),
+            relatedCreators = discoveredCreators.values.toList().let { if (refreshSeed > 0) it.shuffled() else it }.take(14),
+            fromRelatedCreators = pickFresh(fromRelated, 20),
             relatedContinuationTokens = relatedTokens.distinct(),
             genreHighlights = genreResults
                 .filter { it.second.videos.isNotEmpty() }
-                .map { (genre, page) -> genre to page.videos.distinctBy { it.id }.take(14) },
+                .map { (genre, page) -> genre to pickFresh(page.videos, 14) },
             genreContinuations = genreContinuations
         )
+        Log.i(
+            "TubeRepo",
+            "feed built: chosen=${result.fromChosenCreators.size}, related=${result.fromRelatedCreators.size}, genres=${result.genreHighlights.size}, seed=$refreshSeed"
+        )
+        result
     }
 
     suspend fun searchChannels(query: String): List<CreatorPreset> {
@@ -228,28 +335,47 @@ class YouTubeVideoRepository {
         val clean = query.trim()
         if (clean.isEmpty() && continuationToken.isNullOrBlank()) return@withContext SearchPageResult()
 
-        val payload = JSONObject().apply {
-            put("context", createWebContext())
-            if (!continuationToken.isNullOrBlank()) {
-                put("continuation", continuationToken)
-            } else {
-                put("query", clean)
-                when (category) {
-                    SearchCategory.ALL -> Unit
-                    SearchCategory.VIDEOS -> put("params", "EgIQAQ%3D%3D")
-                    SearchCategory.CHANNELS -> put("params", "EgIQAg%3D%3D")
+        val now = System.currentTimeMillis()
+        val canUsePost = now >= searchPostBlockedUntilMs
+
+        var root: JSONObject? = null
+        if (canUsePost) {
+            val payload = JSONObject().apply {
+                put("context", createWebContext())
+                if (!continuationToken.isNullOrBlank()) {
+                    put("continuation", continuationToken)
+                } else {
+                    put("query", clean)
+                    when (category) {
+                        SearchCategory.ALL -> Unit
+                        SearchCategory.VIDEOS -> put("params", "EgIQAQ%3D%3D")
+                        SearchCategory.CHANNELS -> put("params", "EgIQAg%3D%3D")
+                    }
                 }
+            }
+
+            val raw = postJson(
+                urlStr = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                payload = payload,
+                userAgent = WEB_UA,
+                extraHeaders = mapOf("Origin" to "https://www.youtube.com"),
+                onForbidden = {
+                    // Only pause POST briefly after ALL fallback transports returned 403
+                    searchPostBlockedUntilMs = System.currentTimeMillis() + 60_000L
+                }
+            )
+            if (raw != null) {
+                root = runCatching { JSONObject(raw) }.getOrNull()
             }
         }
 
-        val raw = postJson(
-            urlStr = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-            payload = payload,
-            userAgent = WEB_UA,
-            extraHeaders = mapOf("Origin" to "https://www.youtube.com")
-        ) ?: return@withContext SearchPageResult()
+        // Reliable fallback: YouTube HTML search (GET /results?search_query=...) embeds the
+        // exact same ytInitialData JSON and works even when POST /youtubei/v1/search returns 403.
+        if (root == null && clean.isNotBlank()) {
+            root = fetchHtmlSearchJson(clean, category)
+        }
 
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext SearchPageResult()
+        val resolvedRoot = root ?: return@withContext SearchPageResult()
         val videos = mutableListOf<VideoItem>()
         val channels = mutableListOf<ChannelSearchItem>()
         var nextToken: String? = null
@@ -265,6 +391,9 @@ class YouTubeVideoRepository {
                     when {
                         node.has("videoRenderer") -> {
                             parseVideoRenderer(node.getJSONObject("videoRenderer"))?.let(videos::add)
+                        }
+                        node.has("videoWithContextRenderer") -> {
+                            parseVideoRenderer(node.getJSONObject("videoWithContextRenderer"))?.let(videos::add)
                         }
                         node.has("channelRenderer") -> {
                             val cr = node.getJSONObject("channelRenderer")
@@ -308,13 +437,231 @@ class YouTubeVideoRepository {
             }
         }
 
-        walk(root)
+        walk(resolvedRoot)
         SearchPageResult(
             videos = videos.distinctBy { it.id },
             channels = channels.distinctBy { it.name.lowercase() },
             continuationToken = nextToken
         )
     }
+
+    private fun fetchHtmlSearchJson(query: String, category: SearchCategory): JSONObject? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val sp = when (category) {
+            SearchCategory.ALL -> ""
+            SearchCategory.VIDEOS -> "&sp=EgIQAQ%3D%3D"
+            SearchCategory.CHANNELS -> "&sp=EgIQAg%3D%3D"
+        }
+        val desktopUrl = "https://www.youtube.com/results?search_query=$encoded$sp"
+        val mobileUrl = "https://m.youtube.com/results?search_query=$encoded$sp"
+        val mobileUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        fun fetchOnce(urlStr: String, userAgent: String, referer: String, includeCookie: Boolean, label: String): JSONObject? {
+            return try {
+                val reqBuilder = Request.Builder()
+                    .url(urlStr)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Referer", referer)
+                    .get()
+                if (includeCookie) {
+                    cookie?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Cookie", it) }
+                }
+                val body = TubeNetworkClient.executeWithFallback(reqBuilder.build()).use { resp ->
+                    if (resp.isSuccessful) {
+                        resp.body?.string()
+                    } else {
+                        Log.w("TubeRepo", "htmlSearch($label) HTTP ${resp.code} (${resp.protocol}) for '$query'")
+                        null
+                    }
+                } ?: return null
+
+                val parsed = extractYtInitialDataJson(body)
+                if (parsed == null) {
+                    Log.w("TubeRepo", "htmlSearch($label) missing ytInitialData for '$query' (len=${body.length})")
+                } else {
+                    Log.i("TubeRepo", "htmlSearch($label) ok for '$query' (len=${body.length})")
+                }
+                parsed
+            } catch (e: Exception) {
+                Log.w("TubeRepo", "htmlSearch($label) error for '$query': ${e.message}")
+                null
+            }
+        }
+
+        // 1. Desktop HTML search without cookies first (avoids expired/flagged cookies triggering 403/bot checks)
+        fetchOnce(desktopUrl, WEB_UA, "https://www.youtube.com/", includeCookie = false, label = "www-anon")
+            ?.let { return it }
+
+        // 2. Desktop HTML search with cookie (if signed in)
+        if (!cookie.isNullOrBlank()) {
+            fetchOnce(desktopUrl, WEB_UA, "https://www.youtube.com/", includeCookie = true, label = "www-auth")
+                ?.let { return it }
+        }
+
+        // 3. Mobile HTML search fallback (separate host/endpoint)
+        return fetchOnce(mobileUrl, mobileUa, "https://m.youtube.com/", includeCookie = false, label = "m-anon")
+    }
+
+    private fun extractYtInitialDataJson(html: String): JSONObject? {
+        val markers = listOf("var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = ")
+        for (marker in markers) {
+            var searchFrom = 0
+            while (true) {
+                val idx = html.indexOf(marker, searchFrom)
+                if (idx == -1) break
+                val start = idx + marker.length
+                searchFrom = start
+                if (start >= html.length) break
+
+                // Case A: Single-quoted hex-escaped JS string (used by m.youtube.com)
+                if (html[start] == '\'') {
+                    val endQuote = html.indexOf("';", start + 1)
+                    if (endQuote > start + 1) {
+                        val rawEscaped = html.substring(start + 1, endQuote)
+                        val unescaped = unescapeJsHexString(rawEscaped)
+                        val parsed = runCatching { JSONObject(unescaped) }.getOrNull()
+                        if (parsed != null) return parsed
+                    }
+                    continue
+                }
+
+                // Case B: Raw JSON object literal (used by www.youtube.com)
+                val objStart = html.indexOf('{', start)
+                if (objStart == -1 || objStart - start > 8) continue
+                val jsonSlice = extractBalancedJsonObject(html, objStart) ?: continue
+                val parsed = runCatching { JSONObject(jsonSlice) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        return null
+    }
+
+    private fun extractBalancedJsonObject(src: String, startIdx: Int): String? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIdx until src.length) {
+            val c = src[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return src.substring(startIdx, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun unescapeJsHexString(input: String): String {
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            if (c == '\\' && i + 1 < input.length) {
+                val next = input[i + 1]
+                when {
+                    next == 'x' && i + 3 < input.length -> {
+                        val code = input.substring(i + 2, i + 4).toIntOrNull(16)
+                        if (code != null) {
+                            sb.append(code.toChar())
+                            i += 4
+                            continue
+                        }
+                    }
+                    next == 'u' && i + 5 < input.length -> {
+                        val code = input.substring(i + 2, i + 6).toIntOrNull(16)
+                        if (code != null) {
+                            sb.append(code.toChar())
+                            i += 6
+                            continue
+                        }
+                    }
+                    next == '\\' || next == '\'' || next == '"' -> {
+                        sb.append(next)
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private suspend fun fetchChannelRssVideos(channelId: String, fallbackChannelName: String): List<VideoItem> = withContext(Dispatchers.IO) {
+        if (!channelId.startsWith("UC")) return@withContext emptyList()
+        try {
+            val req = Request.Builder()
+                .url("https://www.youtube.com/feeds/videos.xml?channel_id=$channelId")
+                .header("User-Agent", WEB_UA)
+                .get()
+                .build()
+            val xml = TubeNetworkClient.executeWithFallback(req).use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else {
+                    Log.w("TubeRepo", "rss HTTP ${resp.code} for $channelId")
+                    null
+                }
+            } ?: return@withContext emptyList()
+
+            val entries = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL).findAll(xml)
+            val vidRegex = Regex("<yt:videoId>([^<]+)</yt:videoId>")
+            val titleRegex = Regex("<title>([^<]+)</title>")
+            val authorRegex = Regex("<name>([^<]+)</name>")
+            val viewsRegex = Regex("views=\"(\\d+)\"")
+            val out = mutableListOf<VideoItem>()
+            for (m in entries) {
+                val block = m.groupValues[1]
+                val vid = vidRegex.find(block)?.groupValues?.getOrNull(1)?.trim() ?: continue
+                if (vid.length != 11) continue
+                val title = decodeXmlEntities(titleRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty())
+                if (title.isBlank()) continue
+                val author = decodeXmlEntities(authorRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty())
+                    .ifBlank { fallbackChannelName }
+                val viewsNum = viewsRegex.find(block)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                out.add(
+                    VideoItem(
+                        id = vid,
+                        title = title,
+                        channelName = author,
+                        channelId = channelId,
+                        viewCountText = if (viewsNum > 0) "${formatCount(viewsNum)} views" else "",
+                        thumbnailUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
+                        is4kHint = Regex("\\b4K\\b|2160", RegexOption.IGNORE_CASE).containsMatchIn(title)
+                    )
+                )
+            }
+            if (out.isNotEmpty()) {
+                Log.i("TubeRepo", "rss fallback ok for '$fallbackChannelName': ${out.size} videos")
+            }
+            out
+        } catch (e: Exception) {
+            Log.w("TubeRepo", "rss error for '$fallbackChannelName': ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun decodeXmlEntities(s: String): String = s
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
 
     @Volatile
     var lastExtractFailureHint: String? = null
@@ -1620,10 +1967,15 @@ class YouTubeVideoRepository {
                 .header("X-Goog-AuthUser", "0")
                 .header("Cookie", cookieStr)
             buildAuthorizationHeader(cookieStr, origin)?.let { reqBuilder.header("Authorization", it) }
-            TubeNetworkClient.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+            TubeNetworkClient.executeWithFallback(reqBuilder.build()).use { resp ->
+                if (resp.isSuccessful) resp.body?.string()
+                else {
+                    Log.w("TubeRepo", "auth InnerTube HTTP ${resp.code} for $urlStr")
+                    null
+                }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TubeRepo", "auth InnerTube error for $urlStr: ${e.message}")
             null
         }
     }
@@ -1891,18 +2243,22 @@ class YouTubeVideoRepository {
 
     private fun parseVideoRenderer(r: JSONObject): VideoItem? {
         val id = r.optString("videoId").takeIf { it.length == 11 } ?: return null
-        val title = readTextRuns(r.optJSONObject("title")).ifBlank { return null }
+        val title = readTextRuns(r.optJSONObject("title"))
+            .ifBlank { readTextRuns(r.optJSONObject("headline")) }
+            .ifBlank { return null }
         val channel = readTextRuns(r.optJSONObject("ownerText"))
             .ifBlank { readTextRuns(r.optJSONObject("longBylineText")) }
+            .ifBlank { readTextRuns(r.optJSONObject("shortBylineText")) }
             .ifBlank { "YouTube" }
         val duration = readTextRuns(r.optJSONObject("lengthText"))
         val views = readTextRuns(r.optJSONObject("shortViewCountText"))
             .ifBlank { readTextRuns(r.optJSONObject("viewCountText")) }
         val published = readTextRuns(r.optJSONObject("publishedTimeText"))
         val thumbArr = r.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-        val thumb = if (thumbArr != null && thumbArr.length() > 0) {
+        val rawThumb = if (thumbArr != null && thumbArr.length() > 0) {
             thumbArr.optJSONObject(thumbArr.length() - 1)?.optString("url")
         } else null
+        val thumb = rawThumb?.takeIf { it.isNotBlank() }?.let { normalizeHttpsUrl(it) }
         val badgesArr = r.optJSONArray("badges")
         var has4k = Regex("\\b4K\\b|2160", RegexOption.IGNORE_CASE).containsMatchIn(title)
         if (badgesArr != null) {
@@ -1949,13 +2305,17 @@ class YouTubeVideoRepository {
                 .header("User-Agent", WEB_UA)
                 .get()
                 .build()
-            val html = TubeNetworkClient.okHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+            val html = TubeNetworkClient.executeWithFallback(req).use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else {
+                    Log.w("TubeRepo", "fetchPlayerSession HTTP ${resp.code} for $videoId")
+                    null
+                }
             } ?: return null
             val vis = Regex("\"visitorData\":\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1) ?: ""
             val sts = Regex("\"STS\":(\\d+)").find(html)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 20000
             if (vis.isNotBlank()) vis to sts else null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TubeRepo", "fetchPlayerSession error for $videoId: ${e.message}")
             null
         }
     }
@@ -1964,18 +2324,27 @@ class YouTubeVideoRepository {
         urlStr: String,
         payload: JSONObject,
         userAgent: String,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        onForbidden: (() -> Unit)? = null
     ): String? {
+        val bodyBytes = payload.toString()
+        val reqBuilder = Request.Builder()
+            .url(urlStr)
+            .post(bodyBytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", userAgent)
+        extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
         return try {
-            val reqBuilder = Request.Builder()
-                .url(urlStr)
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", userAgent)
-            extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
-            TubeNetworkClient.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+            TubeNetworkClient.executeWithFallback(reqBuilder.build()).use { resp ->
+                if (resp.isSuccessful) {
+                    resp.body?.string()
+                } else {
+                    if (resp.code == 403) onForbidden?.invoke()
+                    Log.w("TubeRepo", "postJson HTTP ${resp.code} for $urlStr")
+                    null
+                }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("TubeRepo", "postJson error for $urlStr: ${e.message}")
             null
         }
     }

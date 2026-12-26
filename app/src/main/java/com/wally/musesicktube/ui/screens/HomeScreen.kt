@@ -1,5 +1,9 @@
 package com.wally.musesicktube.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,15 +60,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -222,6 +230,7 @@ fun MetroHomeScreen(
                     history = history,
                     hasMiniPlayer = hasMiniPlayer,
                     mixedFeedMode = mixedFeedMode,
+                    isHeaderExpanded = headerOffsetPx >= -1f,
                     onRefresh = onRefreshFeeds,
                     onLoadMoreSection = onLoadMoreSection,
                     onVideoClick = onVideoClick,
@@ -273,6 +282,7 @@ private fun MetroForYouFeedPage(
     history: List<VideoItem>,
     hasMiniPlayer: Boolean,
     mixedFeedMode: Boolean = false,
+    isHeaderExpanded: Boolean = true,
     onRefresh: () -> Unit,
     onLoadMoreSection: (String) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
@@ -280,10 +290,14 @@ private fun MetroForYouFeedPage(
 ) {
     val fontSizes = LocalMetroFontSizes.current
     val accent = MaterialTheme.colorScheme.primary
-    val hasAny = feeds.fromChosenCreators.isNotEmpty() ||
-        feeds.relatedCreators.isNotEmpty() ||
+    val hasAnyVideos = feeds.fromChosenCreators.isNotEmpty() ||
         feeds.fromRelatedCreators.isNotEmpty() ||
         feeds.genreHighlights.isNotEmpty()
+    val hasAny = if (mixedFeedMode) {
+        hasAnyVideos
+    } else {
+        hasAnyVideos || feeds.relatedCreators.isNotEmpty()
+    }
 
     if (isLoading && !hasAny) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -317,11 +331,143 @@ private fun MetroForYouFeedPage(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val density = LocalDensity.current
+    val isRefreshing = isLoading && hasAny
+    val triggerThresholdPx = with(density) { 68.dp.toPx() }
+    val maxPullPx = with(density) { 116.dp.toPx() }
+    val refreshHoldPx = with(density) { 54.dp.toPx() }
+    val ringSizePx = with(density) { 26.dp.toPx() }
+
+    val pullOffsetPx = remember { Animatable(0f) }
+    var rawDragPx by remember { mutableFloatStateOf(0f) }
+    var thresholdHapticFired by remember { mutableStateOf(false) }
+
+    // Smooth rubber-band mapping: 1:1 responsive feel near top, gentle resistance past threshold
+    fun rubberBand(raw: Float): Float {
+        if (raw <= 0f) return 0f
+        val d = raw * 0.62f
+        return (maxPullPx * d) / (maxPullPx + d * 0.85f)
+    }
+
+    val settleSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.84f,
+            stiffness = 380f
+        )
+    }
+
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing && (pullOffsetPx.value > 0f || rawDragPx > 0f)) {
+            rawDragPx = 0f
+            thresholdHapticFired = false
+            pullOffsetPx.animateTo(0f, settleSpring)
+        }
+    }
+
+    LaunchedEffect(isHeaderExpanded) {
+        if (!isHeaderExpanded && !isRefreshing && (pullOffsetPx.value > 0f || rawDragPx > 0f)) {
+            rawDragPx = 0f
+            thresholdHapticFired = false
+            pullOffsetPx.animateTo(0f, settleSpring)
+        }
+    }
+
+    val pullNestedScroll = remember(isRefreshing, isHeaderExpanded, triggerThresholdPx, maxPullPx, refreshHoldPx, hapticsEnabled) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && !isRefreshing && rawDragPx > 0f && available.y < 0f) {
+                    val prevOffset = pullOffsetPx.value
+                    val nextRaw = (rawDragPx + available.y).coerceAtLeast(0f)
+                    rawDragPx = nextRaw
+                    val nextOffset = rubberBand(nextRaw)
+                    if (nextOffset < triggerThresholdPx) thresholdHapticFired = false
+                    scope.launch { pullOffsetPx.snapTo(nextOffset) }
+                    val consumed = (nextOffset - prevOffset).coerceIn(available.y, 0f)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val atTop = listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0 &&
+                    isHeaderExpanded
+                if (source == NestedScrollSource.UserInput && !isRefreshing && atTop && available.y > 0f) {
+                    val nextRaw = (rawDragPx + available.y).coerceAtLeast(0f)
+                    rawDragPx = nextRaw
+                    val nextOffset = rubberBand(nextRaw)
+                    if (nextOffset >= triggerThresholdPx && !thresholdHapticFired) {
+                        thresholdHapticFired = true
+                        MetroHaptics.tick(view, hapticsEnabled)
+                    }
+                    scope.launch { pullOffsetPx.snapTo(nextOffset) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (!isRefreshing && (rawDragPx > 0f || pullOffsetPx.value > 0f)) {
+                    val shouldRefresh = pullOffsetPx.value >= triggerThresholdPx
+                    rawDragPx = 0f
+                    thresholdHapticFired = false
+                    if (shouldRefresh) {
+                        pullOffsetPx.animateTo(refreshHoldPx, settleSpring)
+                        onRefresh()
+                    } else {
+                        pullOffsetPx.animateTo(0f, settleSpring)
+                    }
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val showPullIndicator by remember {
+        derivedStateOf { pullOffsetPx.value > 0.5f }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .nestedScroll(pullNestedScroll)
     ) {
+        // Dots sit directly behind the feed with no background box and reveal smoothly in the gap
+        if (isRefreshing || showPullIndicator) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        val currentOffset = pullOffsetPx.value
+                        val p = if (isRefreshing) 1f else (currentOffset / triggerThresholdPx).coerceIn(0f, 1f)
+                        translationY = ((currentOffset - ringSizePx) * 0.5f).coerceAtLeast(-ringSizePx * 0.4f)
+                        alpha = (p * 1.15f).coerceIn(0f, 1f)
+                        val s = 0.62f + 0.38f * p
+                        scaleX = s
+                        scaleY = s
+                    }
+            ) {
+                MetroCirclingDots(
+                    dotColor = accent,
+                    ringSize = 26.dp,
+                    dotRadius = 2.4.dp
+                )
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = pullOffsetPx.value },
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
+        ) {
         // 1. Continue Watching
         if (history.isNotEmpty()) {
             item {
@@ -439,6 +585,7 @@ private fun MetroForYouFeedPage(
                     )
                 }
             }
+        }
         }
     }
 }

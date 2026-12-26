@@ -1,7 +1,11 @@
 package com.wally.musesicktube.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.webkit.CookieManager
@@ -30,11 +34,14 @@ import com.wally.musesicktube.repository.AppUpdateRepository
 import com.wally.musesicktube.repository.AppUpdateState
 import com.wally.musesicktube.repository.HomeFeeds
 import com.wally.musesicktube.repository.SettingsRepository
+import com.wally.musesicktube.repository.TubeNetworkClient
 import com.wally.musesicktube.repository.YouTubeVideoRepository
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -255,6 +262,13 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private var commentsContinuationToken: String? = null
     private var commentsJob: Job? = null
+    private var feedJob: Job? = null
+    private var feedRequestSeq = 0
+    private var feedRefreshCount = 0
+    private val seenFeedVideoIds = LinkedHashSet<String>()
+    private var lastValidatedNetworkHandle: Long? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var activeChannelPlaylistId: String? = null
     private var activeChannelPlaylistContinuation: String? = null
@@ -295,10 +309,57 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 handle = settingsRepo.getYtUserHandle().orEmpty(),
                 avatarUrl = settingsRepo.getYtUserAvatarUrl()
             )
-            syncWithYouTube(silent = true)
         }
         if (_onboardingCompleted.value) {
             refreshHomeFeeds()
+        }
+        // Stagger silent account sync so initial For You feed load gets full bandwidth and isn't throttled or cancelled
+        if (!savedCookie.isNullOrBlank()) {
+            viewModelScope.launch {
+                feedJob?.join()
+                delay(1500L)
+                syncWithYouTube(silent = true)
+            }
+        }
+        registerNetworkRecoveryCallback(application)
+    }
+
+    private fun hasAnyHomeFeedVideos(feeds: HomeFeeds): Boolean {
+        return feeds.fromChosenCreators.isNotEmpty() ||
+            feeds.fromRelatedCreators.isNotEmpty() ||
+            feeds.genreHighlights.isNotEmpty()
+    }
+
+    private fun registerNetworkRecoveryCallback(application: Application) {
+        runCatching {
+            val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            connectivityManager = cm
+            lastValidatedNetworkHandle = cm.activeNetwork?.networkHandle
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+                    val handle = network.networkHandle
+                    val prev = lastValidatedNetworkHandle
+                    if (prev != handle) {
+                        lastValidatedNetworkHandle = handle
+                        TubeNetworkClient.resetNetworkHints()
+                        ytRepo.resetRateLimitHints()
+                        if (_onboardingCompleted.value && !_isFeedLoading.value && !hasAnyHomeFeedVideos(_homeFeeds.value)) {
+                            viewModelScope.launch {
+                                refreshHomeFeeds(allowAutoRetry = false)
+                            }
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (lastValidatedNetworkHandle == network.networkHandle) {
+                        lastValidatedNetworkHandle = null
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
         }
     }
 
@@ -371,6 +432,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val clean = creators.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         settingsRepo.saveFavoriteCreators(clean)
         _favoriteCreators.value = clean
+        seenFeedVideoIds.clear()
+        feedRefreshCount = 0
         refreshHomeFeeds()
     }
 
@@ -378,25 +441,92 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val clean = genres.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         settingsRepo.saveFavoriteGenres(clean)
         _favoriteGenres.value = clean
+        seenFeedVideoIds.clear()
+        feedRefreshCount = 0
         refreshHomeFeeds()
     }
 
-    fun refreshHomeFeeds() {
-        viewModelScope.launch {
+    private fun recordSeenFeedVideos(feeds: HomeFeeds) {
+        val ids = buildList {
+            feeds.fromChosenCreators.forEach { add(it.id) }
+            feeds.fromRelatedCreators.forEach { add(it.id) }
+            feeds.genreHighlights.forEach { (_, list) -> list.forEach { add(it.id) } }
+        }
+        ids.forEach { id ->
+            seenFeedVideoIds.remove(id)
+            seenFeedVideoIds.add(id)
+        }
+        while (seenFeedVideoIds.size > 240) {
+            val first = seenFeedVideoIds.iterator().next()
+            seenFeedVideoIds.remove(first)
+        }
+    }
+
+    fun refreshHomeFeeds(allowAutoRetry: Boolean = true) {
+        feedJob?.cancel()
+        val requestSeq = ++feedRequestSeq
+        val prevFeeds = _homeFeeds.value
+        val existingHasVideos = prevFeeds.fromChosenCreators.isNotEmpty() ||
+            prevFeeds.fromRelatedCreators.isNotEmpty() ||
+            prevFeeds.genreHighlights.isNotEmpty()
+        val currentSeed = if (existingHasVideos) ++feedRefreshCount else feedRefreshCount
+        val prevGenreContinuations = if (existingHasVideos) prevFeeds.genreContinuations else emptyMap()
+        val seenSnapshot = if (existingHasVideos) seenFeedVideoIds.toSet() else emptySet()
+
+        feedJob = viewModelScope.launch {
             _isFeedLoading.value = true
-            runCatching {
-                ytRepo.loadPersonalizedForYouFeed(
+            try {
+                val fetched = ytRepo.loadPersonalizedForYouFeed(
                     favoriteCreators = _favoriteCreators.value,
                     favoriteGenres = _favoriteGenres.value,
-                    subscribedChannels = _subscriptions.value
+                    subscribedChannels = _subscriptions.value,
+                    seenVideoIds = seenSnapshot,
+                    previousGenreContinuations = prevGenreContinuations,
+                    refreshSeed = currentSeed
                 )
-            }.onSuccess { _homeFeeds.value = it }
-            _isFeedLoading.value = false
+                if (feedRequestSeq != requestSeq) return@launch
+
+                val fetchedHasVideos = fetched.fromChosenCreators.isNotEmpty() ||
+                    fetched.fromRelatedCreators.isNotEmpty() ||
+                    fetched.genreHighlights.isNotEmpty()
+
+                if (fetchedHasVideos || !existingHasVideos) {
+                    if (fetchedHasVideos) recordSeenFeedVideos(fetched)
+                    _homeFeeds.value = fetched
+                }
+                if (!fetchedHasVideos && !existingHasVideos && allowAutoRetry) {
+                    delay(1500L)
+                    if (feedRequestSeq != requestSeq) return@launch
+                    ytRepo.resetRateLimitHints()
+                    val retry = ytRepo.loadPersonalizedForYouFeed(
+                        favoriteCreators = _favoriteCreators.value,
+                        favoriteGenres = _favoriteGenres.value,
+                        subscribedChannels = _subscriptions.value
+                    )
+                    if (feedRequestSeq != requestSeq) return@launch
+                    val retryHasVideos = retry.fromChosenCreators.isNotEmpty() ||
+                        retry.fromRelatedCreators.isNotEmpty() ||
+                        retry.genreHighlights.isNotEmpty()
+                    if (retryHasVideos) {
+                        recordSeenFeedVideos(retry)
+                        _homeFeeds.value = retry
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep existing feed on transient errors
+            } finally {
+                if (feedRequestSeq == requestSeq) {
+                    _isFeedLoading.value = false
+                }
+            }
         }
     }
 
     fun loadMoreHomeSection(sectionKey: String) {
-        if (sectionKey in _loadingHomeSections.value) return
+        if (sectionKey in _loadingHomeSections.value || _isFeedLoading.value) return
+        val requestSeq = feedRequestSeq
         val feeds = _homeFeeds.value
 
         if (sectionKey == "related_creators") {
@@ -404,38 +534,54 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             val token = tokens.firstOrNull() ?: return
             _loadingHomeSections.value = _loadingHomeSections.value + sectionKey
             viewModelScope.launch {
-                val page = runCatching { ytRepo.searchContent("", SearchCategory.VIDEOS, token) }.getOrNull()
-                val nextTokens = (tokens.drop(1) + listOfNotNull(page?.continuationToken)).distinct()
-                val chosenSet = _favoriteCreators.value.map { it.lowercase() }.toSet()
-                val extra = page?.videos.orEmpty().filterNot { v ->
-                    chosenSet.any { ch -> v.channelName.contains(ch, ignoreCase = true) }
+                try {
+                    val page = ytRepo.searchContent("", SearchCategory.VIDEOS, token)
+                    if (feedRequestSeq != requestSeq) return@launch
+                    val nextTokens = (tokens.drop(1) + listOfNotNull(page.continuationToken)).distinct()
+                    val chosenSet = _favoriteCreators.value.map { it.lowercase() }.toSet()
+                    val extra = page.videos.filterNot { v ->
+                        chosenSet.any { ch -> v.channelName.contains(ch, ignoreCase = true) }
+                    }
+                    _homeFeeds.value = _homeFeeds.value.copy(
+                        fromRelatedCreators = (_homeFeeds.value.fromRelatedCreators + extra).distinctBy { it.id },
+                        relatedContinuationTokens = nextTokens
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Ignore transient pagination errors
+                } finally {
+                    _loadingHomeSections.value = _loadingHomeSections.value - sectionKey
                 }
-                _homeFeeds.value = _homeFeeds.value.copy(
-                    fromRelatedCreators = (_homeFeeds.value.fromRelatedCreators + extra).distinctBy { it.id },
-                    relatedContinuationTokens = nextTokens
-                )
-                _loadingHomeSections.value = _loadingHomeSections.value - sectionKey
             }
         } else if (sectionKey.startsWith("genre_")) {
             val genre = sectionKey.removePrefix("genre_")
             val token = feeds.genreContinuations[genre] ?: return
             _loadingHomeSections.value = _loadingHomeSections.value + sectionKey
             viewModelScope.launch {
-                val page = runCatching { ytRepo.searchContent("", SearchCategory.VIDEOS, token) }.getOrNull()
-                val nextMap = _homeFeeds.value.genreContinuations.toMutableMap()
-                if (!page?.continuationToken.isNullOrBlank()) {
-                    nextMap[genre] = page!!.continuationToken!!
-                } else {
-                    nextMap.remove(genre)
+                try {
+                    val page = ytRepo.searchContent("", SearchCategory.VIDEOS, token)
+                    if (feedRequestSeq != requestSeq) return@launch
+                    val nextMap = _homeFeeds.value.genreContinuations.toMutableMap()
+                    if (!page.continuationToken.isNullOrBlank()) {
+                        nextMap[genre] = page.continuationToken
+                    } else {
+                        nextMap.remove(genre)
+                    }
+                    val updatedHighlights = _homeFeeds.value.genreHighlights.map { (g, list) ->
+                        if (g == genre) g to (list + page.videos).distinctBy { it.id } else g to list
+                    }
+                    _homeFeeds.value = _homeFeeds.value.copy(
+                        genreHighlights = updatedHighlights,
+                        genreContinuations = nextMap
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Ignore transient pagination errors
+                } finally {
+                    _loadingHomeSections.value = _loadingHomeSections.value - sectionKey
                 }
-                val updatedHighlights = _homeFeeds.value.genreHighlights.map { (g, list) ->
-                    if (g == genre) g to (list + page?.videos.orEmpty()).distinctBy { it.id } else g to list
-                }
-                _homeFeeds.value = _homeFeeds.value.copy(
-                    genreHighlights = updatedHighlights,
-                    genreContinuations = nextMap
-                )
-                _loadingHomeSections.value = _loadingHomeSections.value - sectionKey
             }
         }
     }
@@ -967,10 +1113,14 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                    val prevSubNames = _subscriptions.value.map { it.name.lowercase() }.toSet()
                     val combinedSubs = mergedByKey.values.toList()
+                    val newSubNames = combinedSubs.map { it.name.lowercase() }.toSet()
                     _subscriptions.value = combinedSubs
                     settingsRepo.saveSubscriptions(combinedSubs)
-                    refreshHomeFeeds()
+                    if (newSubNames != prevSubNames || !hasAnyHomeFeedVideos(_homeFeeds.value)) {
+                        refreshHomeFeeds()
+                    }
                 }
 
                 settingsRepo.setLastSyncTimeMs(System.currentTimeMillis())
@@ -978,6 +1128,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 if (!silent) {
                     _syncStatusMessage.value = "synced $syncedCount playlists & ${remoteSubs.size} channels"
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 if (!silent) _syncStatusMessage.value = "failed to sync some youtube items"
             } finally {
@@ -1260,6 +1412,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        networkCallback?.let { cb ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         playerManager.release()
     }
 }
