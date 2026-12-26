@@ -14,8 +14,8 @@ android {
         applicationId = "com.wally.tubesick"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.42003"
+        versionCode = 5
+        versionName = "1.5"
 
         vectorDrawables {
             useSupportLibrary = true

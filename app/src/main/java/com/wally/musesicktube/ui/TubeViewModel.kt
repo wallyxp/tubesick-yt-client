@@ -1336,8 +1336,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         updateJob = viewModelScope.launch {
             val app = getApplication<Application>()
             val currentVersion = runCatching {
-                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.42003"
-            }.getOrDefault("1.42003")
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.5"
+            }.getOrDefault("1.5")
 
             _updateState.value = AppUpdateState.Checking
             val result = updateRepo.checkForUpdates(currentVersion)
